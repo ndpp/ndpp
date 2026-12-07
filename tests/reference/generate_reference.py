@@ -29,8 +29,15 @@ openmc.data.K_BOLTZMANN = K_BOLTZMANN
 openmc.data.data.K_BOLTZMANN = K_BOLTZMANN
 openmc.ndpp.ndpp.K_BOLTZMANN = K_BOLTZMANN
 
+import openmc.ndpp.evaluators  # noqa: E402
+import openmc.ndpp.sparsescatter  # noqa: E402
+from fixedgrid import use_fixed_grid  # noqa: E402
 from synthetic import (CASES, GROUPS, NTHREADS, ORDER,  # noqa: E402
                        SCATTER_FORMAT, save_results)
+
+# Evaluate on fixed incoming energy grids (see fixedgrid.py)
+use_fixed_grid(openmc.ndpp.evaluators,
+               openmc.ndpp.sparsescatter.SparseScatter)
 
 
 def generate(case):

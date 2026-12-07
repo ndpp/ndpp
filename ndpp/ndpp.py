@@ -1009,24 +1009,23 @@ class Ndpp(object):
             for e, Ein in enumerate(Ein_grid):
                 combined = np.zeros((self.num_groups, self.num_angle))
                 for r in range(len(rxn_grids)):
-                    # If we are above the threshold, then go ahead and combine
-                    # the data; also, to deal with floating point error,
-                    # make sure Ein is within bounds of the energy grid
-                    if Ein > thresholds[r] and Ein < rxn_grids[r][-1]:
-                        # Find the corresponding point
-                        if Ein <= rxn_grids[r][0]:
-                            i = 0
-                        elif Ein < rxn_grids[r][-2]:
-                            i = np.searchsorted(rxn_grids[r], Ein) - 1
-                        else:
-                            i = len(rxn_grids[r]) - 2
+                    # Include reactions above threshold whose grid covers Ein;
+                    # the last point of each grid is included (excluding it
+                    # zeroed the result at the top of the energy range)
+                    grid_r = rxn_grids[r]
+                    if grid_r is None or not \
+                            (thresholds[r] < Ein <= grid_r[-1]):
+                        continue
+                    if len(grid_r) == 1:
+                        combined += rxn_results[r][0].toarray()
+                        continue
 
-                        # Get the interpolant
-                        f = (Ein - rxn_grids[r][i]) / \
-                            (rxn_grids[r][i + 1] - rxn_grids[r][i])
-
-                        combined += ((1. - f) * rxn_results[r][i] +
-                                     f * rxn_results[r][i + 1]).toarray()
+                    # Find the interval containing Ein and interpolate
+                    i = min(max(np.searchsorted(grid_r, Ein) - 1, 0),
+                            len(grid_r) - 2)
+                    f = (Ein - grid_r[i]) / (grid_r[i + 1] - grid_r[i])
+                    combined += ((1. - f) * rxn_results[r][i] +
+                                 f * rxn_results[r][i + 1]).toarray()
 
                 if len(nu_inelastic) >= 2:
                     # If we have enough points already, use our latest point

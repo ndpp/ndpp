@@ -6,6 +6,15 @@ The `*.h5` files here are NDPP results for the synthetic cases in
 (commit `d4044e658a9e5371a06c27e2753282e1fbe79194`, `openmc/ndpp/`).
 `../test_regression.py` checks the current package against them.
 
+Both implementations are evaluated on the same fixed incoming energy grid (see
+`../fixedgrid.py`) rather than on their adaptive grids, so the comparison is
+point-by-point and the reference files stay small.
+
+These results check consistency with pyndpp, not correctness. Correctness is
+checked separately in `../test_analytic.py`, against quadrature references
+(several taken from the Sage worksheets of the legacy Fortran tests) and
+exact-kinematics Monte Carlo; many of the fixes below were found that way.
+
 ## Why pyndpp is patched
 
 `pyndpp_patches/` holds two patches against that commit (apply with
@@ -32,7 +41,27 @@ The `*.h5` files here are NDPP results for the synthetic cases in
    - correlated angle-energy interpolation used the wrong width for the upper
      outgoing-energy table; histogram-interpolated outgoing-energy tables
      returned nothing; `ArbitraryTabulated` used an invalid interpolation
-     name.
+     name;
+   - interpolating discrete distributions between incoming energies
+     evaluated them at unit-base coordinates (now a probability-weighted
+     mixture, as OpenMC samples them); correlated angular tables were always
+     evaluated lin-lin regardless of their interpolation law; discrete
+     angular data was integrated by quadrature (giving zero);
+   - lab-frame correlated Legendre integration overwrote rather than
+     accumulated the quadrature sum, keeping only the last cosine point;
+   - the center-of-mass integrator (Kalbach-Mann, uncorrelated, and N-body
+     data) aliased the previous and current trapezoid values, interpolated
+     reversed at group boundaries, jumped to the top group edge for its last
+     point, and spread one set of points over all groups (errors of order
+     1e-3 against Monte Carlo); it now integrates each group separately;
+   - the composite Simpson 3/8 rule used 201 points (200 intervals, not a
+     multiple of 3), under-integrating by 6e-4; 202 points are now used;
+   - N-body phase space was evaluated outside [0, Emax];
+   - the free-gas peak search used an unbounded bracket that stepped to
+     negative energies or missed the peak above about 9 eV (SciPy 1.5),
+     truncating the outgoing energy range; it is now a bounded search;
+   - merging inelastic reactions onto one grid dropped each reaction's last
+     grid point, giving zero inelastic scattering at the top energy.
 
 The generator also replaces the 2018 Boltzmann constant (CODATA 2014) with the
 current one (CODATA 2018) so temperature-dependent results are comparable.

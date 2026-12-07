@@ -33,8 +33,11 @@ cdef class NBody(EnergyAngle_Cython):
         self.Eout_max = self.Emax
 
     cdef double eval(self, double mu, double Eout):
-        # Compute f(mu, Eout) for the nbody distribution
-        return self.C * sqrt(Eout) * (self.Emax - Eout) ** self.exponent
+        """Phase-space density at a CM-frame outgoing energy (isotropic in
+        the CM frame, so mu is unused); zero outside [0, Emax]."""
+        if Eout <= 0. or Eout >= self.Emax:
+            return 0.
+        return self.C * sqrt(Eout) * pow(self.Emax - Eout, self.exponent)
 
     cdef double mu_min(self, double Eout):
         cdef double value
@@ -50,9 +53,13 @@ cdef class NBody(EnergyAngle_Cython):
         return value
 
     cdef double integrand_legendre_lab(self, double mu, double Eout):
-        return self.C * sqrt(Eout) * \
-            (self.Emax - (self.Estar + Eout - 2. * mu *
-                          sqrt(self.Estar * Eout)))**self.exponent
+        """Lab-frame density at (mu, Eout); zero where the corresponding
+        CM-frame energy exceeds Emax."""
+        cdef double base = self.Emax - (self.Estar + Eout - 2. * mu *
+                                        sqrt(self.Estar * Eout))
+        if base <= 0.:
+            return 0.
+        return self.C * sqrt(Eout) * pow(base, self.exponent)
 
     cdef integrand_histogram_lab(self, double Eout, double[::1] mus,
                                  double[::1] integral):
@@ -72,9 +79,10 @@ cdef class NBody(EnergyAngle_Cython):
             if mu_lo > mu_hi:
                 integral[i] = 0.
                 continue
+            # The bases are non-negative for mu >= mu_min up to round-off
             integral[i] = a / (d * self.exponent + d) * \
-                ((self.Emax - b + d * mu_hi)**exp_p1 -
-                 (self.Emax - b + d * mu_lo)**exp_p1)
+                (pow(max(self.Emax - b + d * mu_hi, 0.), exp_p1) -
+                 pow(max(self.Emax - b + d * mu_lo, 0.), exp_p1))
 
     cpdef integrate_lab_legendre(self, double[::1] Eouts, int order,
                                  double[::1] mus_grid, double[:, ::1] wgts):

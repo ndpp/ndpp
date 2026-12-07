@@ -4,7 +4,7 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
-from libc.math cimport sqrt
+from libc.math cimport pow, sqrt
 
 from scipy.special.cython_special cimport eval_legendre
 cimport numpy as np
