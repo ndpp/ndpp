@@ -17,7 +17,7 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
 
 ## Why pyndpp is patched
 
-`pyndpp_patches/` holds three patches against that commit (apply with
+`pyndpp_patches/` holds four patches against that commit (apply with
 `patch -p1` in a checkout of the branch):
 
 1. `01-run-as-is.diff`: the minimum needed for pyndpp to run at all on these
@@ -77,6 +77,21 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
    anisotropic test case. pyndpp's method is still used for the `'doppler'`
    kernel.
 
+4. `04-review-fixes.diff`: bugs found reviewing the port, present in pyndpp
+   as well:
+   - uncorrelated lab-frame Legendre moments overwrote rather than
+     accumulated the quadrature sum, keeping only the last cosine point;
+   - correlated data evaluated at the top tabulated outgoing energy read past
+     the end of the outgoing energy grid when choosing the nearest angular
+     distribution;
+   - fission spectra multiplied the yield into the running sum once per
+     distribution instead of once per product, and data with only a total
+     neutron product (emission mode `'total'`) was stored as a delayed group;
+   - target-at-rest histogram output returned after the first outgoing
+     group, and put each center-of-mass cosine range into lab cosine bins by
+     its center-of-mass value (it now splits the range where the lab cosine
+     crosses a bin edge).
+
 The generator also replaces the 2018 Boltzmann constant (CODATA 2014) with the
 current one (CODATA 2018) so temperature-dependent results are comparable.
 
@@ -96,6 +111,7 @@ cd openmc
 patch -p1 < .../tests/reference/pyndpp_patches/01-run-as-is.diff
 patch -p1 < .../tests/reference/pyndpp_patches/02-bug-fixes.diff
 patch -p1 < .../tests/reference/pyndpp_patches/03-accurate-free-gas.diff
+patch -p1 < .../tests/reference/pyndpp_patches/04-review-fixes.diff
 ../pyndpp-env/bin/python setup.py build_ext --inplace
 
 cd .../tests/reference

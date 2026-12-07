@@ -377,3 +377,113 @@ def test_freegas_constant_cm_table_is_isotropic():
                                np.array([-1., 0., 1.]),
                                np.array([0.5, 0.5, 0.5]))
         assert np.allclose(tab, iso, rtol=0., atol=1e-12)
+
+
+def _tar_histogram_reference(Ein, awr, b, edges, mus):
+    """Target-at-rest elastic scattering tallied by outgoing group and lab
+    cosine bin, integrated over the center-of-mass cosine w."""
+    def E(w):
+        return Ein * (awr**2 + 2. * awr * w + 1.) / (awr + 1.)**2
+
+    def mu(w):
+        return (1. + awr * w) / np.sqrt(awr**2 + 2. * awr * w + 1.)
+
+    # Split w at every group and bin boundary (mu(w) is monotonic for A > 1)
+    w = np.linspace(-1., 1., 200001)
+    result = np.zeros((len(edges) - 1, len(mus) - 1))
+    wm = 0.5 * (w[1:] + w[:-1])
+    pdf = 0.5 * (1. + b * wm) * np.diff(w)
+    g = np.searchsorted(edges, E(wm)) - 1
+    k = np.clip(np.searchsorted(mus, mu(wm)) - 1, 0, len(mus) - 2)
+    ok = (g >= 0) & (g < len(edges) - 1)
+    np.add.at(result, (g[ok], k[ok]), pdf[ok])
+    return result / result.sum()
+
+
+@pytest.mark.parametrize('awr, Ein, edges', [
+    (100., 2., [1., 1.95, 3.]),
+    (2., 1., [0., 0.3, 0.8, 1.2, 3.]),
+])
+@pytest.mark.parametrize('b', [0., 0.6])
+def test_twobody_tar_histogram(awr, Ein, edges, b):
+    # Each group's center-of-mass cosines are binned by their lab cosines
+    edges = np.array(edges)
+    mus = np.linspace(-1., 1., 9)
+    dist = openmc.data.UncorrelatedAngleEnergy(_angle(b))
+    result = integrate_twobody_cm_TAR(dist, Ein, edges, awr, 0., None, mus)
+    assert np.all(result >= 0.)
+    ref = _tar_histogram_reference(Ein, awr, b, edges, mus)
+    # The midpoint-rule reference is accurate to about 1e-6
+    assert np.allclose(result / result.sum(), ref, rtol=0., atol=1e-5)
+
+
+@pytest.mark.parametrize('b', [0., 0.6])
+def test_uncorrelated_lab_legendre(b):
+    # Lab-frame uncorrelated data with cosine PDF 0.5 (1 + b mu) has Legendre
+    # moments [1, b / 3, 0, ...] times each group's probability; the outgoing
+    # energy PDF is uniform on [0, 2]
+    from ndpp.ndpp import initialize_quadrature
+    edges = np.array([0., 0.5, 1.5, 3.])
+    eout = _tabular([0., 2.], [0.5, 0.5])
+    energy = openmc.data.ContinuousTabular(
+        np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout])
+    dist = openmc.data.UncorrelatedAngleEnergy(_angle(b), energy)
+    mus_grid, wgts = initialize_quadrature(ORDER)
+    result = integrate_generic(dist, 2., edges, 1., ORDER, None, mus_grid,
+                               wgts, False)
+    prob = np.array([0.25, 0.5, 0.25])
+    ref = np.zeros((3, ORDER + 1))
+    ref[:, 0] = prob
+    ref[:, 1] = prob * b / 3.
+    assert np.allclose(result, ref, rtol=0., atol=1e-12)
+
+
+def test_correlated_top_outgoing_energy():
+    # At the top tabulated outgoing energy the nearest angular distribution
+    # is the last one; looking up its (non-existent) upper neighbor used to
+    # read past the end of the outgoing energy grid
+    from ndpp.correlated import Correlated
+    eout = _tabular([0., 1., 2.], [0.5, 0.5, 0.5])
+    mu = np.array([-1., 1.])
+    slopes = [0., 0.3, 0.9]
+    adists = [_tabular(mu, 0.5 * (1. + b * mu)) for b in slopes]
+    dist = Correlated(adists, eout)
+    for m in (-0.5, 0., 0.7):
+        assert dist(m, 2.) == pytest.approx(0.5 * 0.5 * (1. + 0.9 * m))
+        assert dist(m, 0.9) == pytest.approx(0.5 * 0.5 * (1. + 0.3 * m))
+
+
+def test_chi_hdf5_round_trip():
+    # Each spectrum component is written between its own non-zero bounds,
+    # which can be narrower than the rows the sparse matrix stores; a
+    # component that is all zeros at some incoming energy writes nothing
+    from ndpp.ndpp import _sparsify_chi, _unsparsify_chi
+    from ndpp.sparsescatter import SparseScatter, SparseScatters
+    num_groups, num_delayed = 6, 2
+    shape = (num_groups, 2 + num_delayed)
+    rng = np.random.default_rng(7)
+    dense = []
+    for ei in range(3):
+        m = np.zeros(shape)
+        m[0:6, 0] = rng.random(6)        # total spans every group
+        m[2:4, 1] = rng.random(2)        # prompt is narrower
+        if ei != 1:
+            m[4:5, 2] = rng.random(1)    # delayed group 1 missing at ei=1
+        m[1:3, 3] = rng.random(2)
+        dense.append(m)
+    data = SparseScatters([SparseScatter(m) for m in dense])
+    energy = np.arange(3.)
+
+    bounds = []
+    flats = []
+    for index in range(2 + num_delayed):
+        b, f = _sparsify_chi(energy, data, index)
+        bounds.append(b - 1)
+        flats.append(f)
+    result = _unsparsify_chi(
+        bounds[0][:, 0], bounds[0][:, 1], flats[0],
+        bounds[1][:, 0], bounds[1][:, 1], flats[1],
+        [b[:, 0] for b in bounds[2:]], [b[:, 1] for b in bounds[2:]],
+        flats[2:], shape)
+    for ei in range(3):
+        assert np.array_equal(result[ei, :, :], dense[ei])

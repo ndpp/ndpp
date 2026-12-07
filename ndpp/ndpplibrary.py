@@ -143,11 +143,13 @@ class NdppLibrary(object):
         self.ndpps = []
         for name, filepath, is_neutron in zip(self.names, self.filepaths,
                                               self.are_neutron):
-            self.ndpps.append(Ndpp(name, filepath, is_neutron,
-                                   self.group_structure, self.scatter_format,
-                                   self.order, self.kTs, self.num_threads,
-                                   self.tolerance, self.freegas_cutoff,
-                                   self.freegas_method))
+            self.ndpps.append(Ndpp(
+                name, filepath, is_neutron, self.group_structure,
+                self.scatter_format, self.order, kTs=self.kTs,
+                num_threads=self.num_threads, tolerance=self.tolerance,
+                freegas_cutoff=self.freegas_cutoff,
+                freegas_method=self.freegas_method,
+                minimum_relative_threshold=self.minimum_relative_threshold))
 
     @property
     def cross_sections_xml(self):
@@ -277,18 +279,18 @@ class NdppLibrary(object):
 
     @kTs.setter
     def kTs(self, kTs):
+        # Each Ndpp checks that its own library has these temperatures
         if kTs is not None:
             cv.check_iterable_type('kTs', kTs, Real)
-            # Make sure kTs are in the temperature set of the library
-            for kT in kTs:
-                cv.check_value('kT in kTs', kT, self.library.kTs)
         self._kTs = kTs
 
     @num_threads.setter
     def num_threads(self, num_threads):
-        if num_threads is not None:
-            cv.check_type('num_threads', num_threads, Integral)
-            cv.check_greater_than('num_threads', num_threads, 0, equality=True)
+        # None means all available CPU threads; 0 runs serially
+        if num_threads is None:
+            num_threads = os.cpu_count() or 1
+        cv.check_type('num_threads', num_threads, Integral)
+        cv.check_greater_than('num_threads', num_threads, 0, equality=True)
         self._num_threads = num_threads
 
     @tolerance.setter
@@ -430,9 +432,9 @@ class NdppLibrary(object):
 
         # Get names
         names = []
-        for name in f.items():
-            if name[0] != 'group structure':
-                names.append(name[0])
+        for name in f:
+            if name not in ('group structure', 'kTs'):
+                names.append(name)
 
         group_edges = f['group structure'][()]
         group_structure = EnergyGroups(group_edges)
@@ -445,7 +447,7 @@ class NdppLibrary(object):
         tolerance = f.attrs['tolerance']
         minimum_relative_threshold = f.attrs['minimum_relative_threshold']
         order = f.attrs['order']
-        freegas_cutoff = f.attrs['freegas_cutoff']
+        freegas_cutoff = _read_freegas_cutoff(f)
         freegas_method = f.attrs['freegas_method'].decode()
 
         # Initialize the object
@@ -459,6 +461,24 @@ class NdppLibrary(object):
             ndpp.from_hdf5(f[ndpp.name])
 
         return data
+
+
+def _read_freegas_cutoff(f):
+    """Read the free-gas cutoff of a library file.
+
+    Parameters
+    ----------
+    f : h5py.File
+        Library file
+
+    Returns
+    -------
+    float or None
+        The cutoff, or None if the default cutoff (stored as -1) was used
+
+    """
+    cutoff = float(f.attrs['freegas_cutoff'])
+    return None if cutoff < 0. else cutoff
 
 
 def _open_for_writing(this, path, mode):
@@ -542,8 +562,7 @@ def _open_for_writing(this, path, mode):
         if order != this.order:
             fail = True
 
-        freegas_cutoff = f.attrs['freegas_cutoff']
-        if freegas_cutoff != this.freegas_cutoff:
+        if _read_freegas_cutoff(f) != this.freegas_cutoff:
             fail = True
 
         freegas_method = f.attrs['freegas_method'].decode()

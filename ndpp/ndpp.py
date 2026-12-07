@@ -17,6 +17,7 @@ parallel with :class:`multiprocessing.Pool`.
 
 from collections.abc import MutableMapping
 import multiprocessing
+import os
 from numbers import Integral, Real
 from functools import reduce
 
@@ -434,9 +435,11 @@ class Ndpp(object):
 
     @num_threads.setter
     def num_threads(self, num_threads):
-        if num_threads is not None:
-            cv.check_type('num_threads', num_threads, Integral)
-            cv.check_greater_than('num_threads', num_threads, 0, equality=True)
+        # None means all available CPU threads; 0 runs serially
+        if num_threads is None:
+            num_threads = os.cpu_count() or 1
+        cv.check_type('num_threads', num_threads, Integral)
+        cv.check_greater_than('num_threads', num_threads, 0, equality=True)
         self._num_threads = num_threads
 
     @tolerance.setter
@@ -1717,28 +1720,28 @@ def _sparsify_chi(energy, data, index):
         1-based minimum and maximum non-zero outgoing group at each incoming
         energy, with shape (len(energy), 2); 0 means no non-zero data
     flattened : numpy.ndarray
-        Column `index` of every matrix, concatenated
+        Entries g_min through g_max of column `index` of every matrix,
+        concatenated; nothing is written for an incoming energy whose column
+        is all zeros
 
     """
     g_out_bounds = np.zeros((len(energy), 2), dtype=int)
-    for ei in range(len(energy)):
-        matrix = data[ei, :, index]
-
-        nz = np.nonzero(matrix)
-        # It is possible that there only zeros in matrix
-        # and therefore nz will be empty, in that case set
-        # g_out_bounds to -1s
-        if len(nz[0]) == 0:
-            g_out_bounds[ei, :] = -1
-        else:
-            g_out_bounds[ei, 0] = nz[0][0]
-            g_out_bounds[ei, 1] = nz[0][-1]
-
-    # Now create the flattened array
     flattened = []
     for ei in range(len(energy)):
-        for g_out in range(data[ei].data.shape[0]):
-            flattened.append(data[ei].data[g_out, index])
+        # Dense copy of this component's spectrum
+        column = data[ei, :, index]
+
+        # The bounds are those of this column, not of the whole sparse
+        # matrix (whose stored rows span every component), so only the rows
+        # between them are written; _unsparsify_chi reads exactly that many.
+        nz = np.nonzero(column)[0]
+        if len(nz) == 0:
+            # All zeros: flag with -1 (0 once made 1-based) and write nothing
+            g_out_bounds[ei, :] = -1
+        else:
+            g_out_bounds[ei, 0] = nz[0]
+            g_out_bounds[ei, 1] = nz[-1]
+            flattened.extend(column[nz[0]:nz[-1] + 1])
 
     # And finally, adjust g_out_bounds for 1-based group counting
     g_out_bounds[:, :] += 1
@@ -1784,15 +1787,19 @@ def _unsparsify_chi(total_g_min, total_g_max, total_flat,
     for ei in range(len(total_g_min)):
         ein_data = np.zeros(shape)
 
-        # Include the total data
-        ein_data[total_g_min[ei]: total_g_max[ei] + 1, 0] = \
-            total_flat[t: t + total_g_max[ei] - total_g_min[ei] + 1]
-        t += total_g_max[ei] - total_g_min[ei] + 1
+        # Include the total data; a minimum of -1 means nothing was written
+        if total_g_min[ei] != -1:
+            n = total_g_max[ei] - total_g_min[ei] + 1
+            ein_data[total_g_min[ei]: total_g_max[ei] + 1, 0] = \
+                total_flat[t: t + n]
+            t += n
 
         # Include the prompt data
-        ein_data[prompt_g_min[ei]: prompt_g_max[ei] + 1, 1] = \
-            prompt_flat[p: p + prompt_g_max[ei] - prompt_g_min[ei] + 1]
-        p += prompt_g_max[ei] - prompt_g_min[ei] + 1
+        if prompt_g_min[ei] != -1:
+            n = prompt_g_max[ei] - prompt_g_min[ei] + 1
+            ein_data[prompt_g_min[ei]: prompt_g_max[ei] + 1, 1] = \
+                prompt_flat[p: p + n]
+            p += n
 
         # Include the delayed data
         for dg in range(len(d)):

@@ -36,3 +36,6 @@ cdef class TwoBody_TAR:
 
     cpdef integrate_cm_histogram(self, double Ein, double[::1] Eouts,
                                  double[::1] mus)
+
+    cdef void bin_cm_range(self, double wlo, double whi, double[::1] mus,
+                           double[:] row)

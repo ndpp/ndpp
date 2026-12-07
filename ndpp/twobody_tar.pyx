@@ -136,8 +136,6 @@ cdef class TwoBody_TAR:
 
         cdef double onep_awr2, Ein_1pR2, inv_2REin, wlo, whi
         cdef int g
-        cdef double dmu, u, value, mu_lo, mu_hi
-        cdef int l, p
         cdef np.ndarray[np.double_t, ndim=2] integral
 
         integral = np.zeros((Eouts.shape[0] - 1, mus.shape[0] - 1))
@@ -170,15 +168,56 @@ cdef class TwoBody_TAR:
                 elif wlo == 1.:
                     break
 
-            for l in range(mus.shape[0] - 1):
-                value = 0.
-                mu_lo = max(mus[l], wlo)
-                mu_hi = min(mus[l + 1], whi)
+            self.bin_cm_range(wlo, whi, mus, integral[g])
 
-                dmu = mu_hi - mu_lo
-                for p in range(_N_QUAD):
-                    u = _POINTS[p] * dmu + mu_lo
-                    value += _WEIGHTS[p] * self.adist_eval(u)
-                integral[g, l] = value * dmu
+        return integral
 
-            return integral
+    cdef void bin_cm_range(self, double wlo, double whi, double[::1] mus,
+                           double[:] row):
+        """Add the integral of the angular distribution over center-of-mass
+        cosines in [wlo, whi] to the lab cosine bins defined by mus.
+
+        The range is split wherever the lab cosine of the center-of-mass
+        cosine crosses a bin boundary (found by scanning and bisection, since
+        the mapping need not be monotonic), and each piece is integrated with
+        Gauss-Legendre quadrature into the bin containing its lab cosines.
+        """
+        cdef int k, m, _it, p, b, n_scan = 64
+        cdef double w0, w1, f0, f1, a, c, fa, mid, u, value, h
+        cdef list points = [wlo, whi]
+        if whi <= wlo:
+            return
+        for k in range(n_scan):
+            w0 = wlo + (whi - wlo) * k / n_scan
+            w1 = wlo + (whi - wlo) * (k + 1) / n_scan
+            for m in range(1, mus.shape[0] - 1):
+                f0 = self.to_lab(self.R, w0) - mus[m]
+                f1 = self.to_lab(self.R, w1) - mus[m]
+                if f0 == 0.:
+                    points.append(w0)
+                elif f0 * f1 < 0.:
+                    a = w0
+                    c = w1
+                    fa = f0
+                    for _it in range(60):
+                        mid = 0.5 * (a + c)
+                        if (self.to_lab(self.R, mid) - mus[m]) * fa > 0.:
+                            a = mid
+                        else:
+                            c = mid
+                    points.append(0.5 * (a + c))
+        points.sort()
+        for k in range(len(points) - 1):
+            w0 = points[k]
+            w1 = points[k + 1]
+            h = w1 - w0
+            if h <= 0.:
+                continue
+            u = self.to_lab(self.R, 0.5 * (w0 + w1))
+            b = 0
+            while b < mus.shape[0] - 2 and u >= mus[b + 1]:
+                b += 1
+            value = 0.
+            for p in range(_N_QUAD):
+                value += _WEIGHTS[p] * self.adist_eval(_POINTS[p] * h + w0)
+            row[b] += value * h

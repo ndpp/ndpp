@@ -739,11 +739,15 @@ def do_chi(Ein, awr, rxn, this, kT, xs_func, n_delayed):
     for product in rxn.products:
         if product.particle != 'neutron':
             continue
-        if product.emission_mode == 'prompt':
+        if product.emission_mode in ('prompt', 'total'):
+            # Data with only total nu has a single neutron product, labeled
+            # 'total'; it is stored with the prompt spectrum
             index = 1
-        else:
+        elif product.emission_mode == 'delayed':
             index = 2 + delay_index
             delay_index += 1
+        else:
+            continue
 
         for d, distrib in enumerate(product.distribution):
             if len(product.applicability) > 1:
@@ -761,7 +765,9 @@ def do_chi(Ein, awr, rxn, this, kT, xs_func, n_delayed):
                 results[:, index] += \
                     applicability * unnorm_result / norm_factor
 
-            results[:, index] *= product.yield_(Ein)
+        # Weight this product's spectrum (all of its distributions) by its
+        # yield
+        results[:, index] *= product.yield_(Ein)
     results[:, 0] = np.sum(results[:, 1:], axis=1)
 
     return results

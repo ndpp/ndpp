@@ -89,6 +89,11 @@ cdef class Correlated(EnergyAngle_Cython):
             self.edist_x, self.edist_p, self.edist_x.shape[0] - 1,
             self.edist_interpolation, Eout, &i)
 
+        # At (or within round-off of) the top tabulated energy the search
+        # returns the last index, which has no upper neighbor to compare to
+        if i >= <size_t>(self.edist_x.shape[0] - 1):
+            return self.edist_x.shape[0] - 1
+
         interpolant = self.edist_x[i + 1] - self.edist_x[i]
         if interpolant > 0.:
             interpolant = (Eout - self.edist_x[i]) / interpolant

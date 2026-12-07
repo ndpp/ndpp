@@ -69,12 +69,13 @@ cdef class Uncorrelated(EnergyAngle_Cython):
 
         integral = np.zeros((Eouts.shape[0] - 1, order + 1))
 
-        angle_integral = np.empty(order + 1)
+        # Legendre moments of the angular distribution, by quadrature
+        angle_integral = np.zeros(order + 1)
 
         for p in range(mus_grid.shape[0]):
             value = self.adist_eval(mus_grid[p])
             for l in range(angle_integral.shape[0]):
-                angle_integral[l] = value * wgts[p, l]
+                angle_integral[l] += value * wgts[p, l]
 
         for g in range(Eouts.shape[0] - 1):
             Eout_lo = Eouts[g]
