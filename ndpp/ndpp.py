@@ -32,6 +32,7 @@ from openmc.data.thermal import ThermalScattering
 from openmc.mgxs import EnergyGroups
 import openmc.checkvalue as cv
 from .evaluators import *
+from .evaluators import _sab_table
 from .twobody_fgk import set_freegas_method
 from .sparsescatter import *
 
@@ -136,6 +137,12 @@ class Ndpp(object):
         scattering) is integrated to near machine precision by
         :mod:`ndpp.freegas_sab`; with `doppler`, or angular data that is not
         tabulated, the method of Sanchez, Previti, and Mostacci is used.
+    thermal_interpolation : {'nearest', 'linear'}, optional
+        How continuous S(a,b) inelastic data is treated between its tabulated
+        incoming energies. Each table is integrated once; 'nearest' uses the
+        nearest table, as OpenMC samples this data, and 'linear' interpolates
+        linearly between the bracketing tables (as the legacy Fortran NDPP
+        did). Defaults to 'nearest'.
     minimum_relative_threshold : float, optional
         The minimum threshold for which outgoing data will be included in the
         output files. Defaults to 1.E-6.
@@ -208,6 +215,12 @@ class Ndpp(object):
         `doppler` is provided, then the cross section variation is included in
         the free-gas kernel. The `doppler` method can only be used if `0K`
         elastic scattering data is present in the `library`.
+    thermal_interpolation : {'nearest', 'linear'}
+        How continuous S(a,b) inelastic data is treated between its tabulated
+        incoming energies. Each table is integrated once; 'nearest' uses the
+        nearest table, as OpenMC samples this data, and 'linear' interpolates
+        linearly between the bracketing tables (as the legacy Fortran NDPP
+        did).
     minimum_relative_threshold : float
         The minimum threshold for which outgoing data will be included in the
         output files.
@@ -217,7 +230,8 @@ class Ndpp(object):
     def __init__(self, name, filepath, is_neutron, group_structure,
                  scatter_format, order, kTs=None, num_threads=None,
                  tolerance=0.001, freegas_cutoff=None, freegas_method='cxs',
-                 minimum_relative_threshold=1.e-6, library=None):
+                 minimum_relative_threshold=1.e-6, library=None,
+                 thermal_interpolation='nearest'):
         self.name = name
         self.filepath = filepath
 
@@ -258,6 +272,7 @@ class Ndpp(object):
         else:
             self.freegas_cutoff = freegas_cutoff
         self.freegas_method = freegas_method
+        self.thermal_interpolation = thermal_interpolation
         self.minimum_relative_threshold = minimum_relative_threshold
 
     @property
@@ -303,6 +318,10 @@ class Ndpp(object):
     @property
     def freegas_method(self):
         return self._freegas_method
+
+    @property
+    def thermal_interpolation(self):
+        return self._thermal_interpolation
 
     @property
     def minimum_relative_threshold(self):
@@ -439,6 +458,12 @@ class Ndpp(object):
         cv.check_value('freegas_method', freegas_method,
                        _FREEGAS_METHODS)
         self._freegas_method = freegas_method
+
+    @thermal_interpolation.setter
+    def thermal_interpolation(self, thermal_interpolation):
+        cv.check_value('thermal_interpolation', thermal_interpolation,
+                       ('nearest', 'linear'))
+        self._thermal_interpolation = thermal_interpolation
 
     @minimum_relative_threshold.setter
     def minimum_relative_threshold(self, minimum_relative_threshold):
@@ -673,13 +698,29 @@ class Ndpp(object):
                               mu_data, mu_bins, wgt, inelastic_xs)
             inelastic_distribution = False
         else:
-            # Continuous (correlated) representation; integrate this using
-            # the integrate(...) routine used for IncidentNeutron data
-            inelastic_args = (inelastic_dist, self.group_edges,
-                              self.scatter_format, False,
-                              self.library.atomic_weight_ratio, 0., kT,
-                              0., mu_bins, self.order, inelastic_xs)
+            # Continuous (correlated) representation. Integrate each tabulated
+            # incoming energy once, with the integrate(...) routine used for
+            # IncidentNeutron data; other incoming energies use those results
+            # (see evaluators.sab_table_results)
+            energy = np.asarray(inelastic_dist.energy, dtype=float)
+            table_args = [(E, inelastic_dist, self.group_edges,
+                           self.scatter_format, False,
+                           self.library.atomic_weight_ratio, 0., kT, 0.,
+                           mu_bins, self.order, None) for E in energy]
+            if self.num_threads < 1:
+                tables = [_sab_table(a) for a in table_args]
+            else:
+                with _pool(self.num_threads) as p:
+                    tables = p.map(_sab_table, table_args)
+            nearest = (self.thermal_interpolation == 'nearest')
+            inelastic_args = (energy, np.array(tables), nearest, inelastic_xs)
             inelastic_distribution = True
+
+            # The incoming energy grid must hold the kinks or jumps between
+            # tables
+            breaks = sab_table_breakpoints(energy, nearest)
+            breaks = breaks[(breaks > Ein_grid[0]) & (breaks < Ein_grid[-1])]
+            Ein_grid = np.unique(np.concatenate((Ein_grid, breaks)))
 
         # Set the arguments for our linearize function, except dont yet include
         # the Ein grid points (the first argument), since that will be

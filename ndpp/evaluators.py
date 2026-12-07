@@ -221,9 +221,9 @@ def do_sab(Ein, elastic_args, inelastic_args, inelastic_distribution):
         Arguments of :func:`_do_sab_elastic` after the incoming energy, or an
         empty tuple if the table has no elastic data
     inelastic_args : tuple
-        Arguments of :func:`ndpp.integrators.integrate` (for a continuous
+        Arguments of :func:`sab_table_results` (for a continuous
         distribution) or of :func:`_do_sab_inelastic` (for discrete data)
-        after the incoming energy; the last entry is the cross section
+        after the incoming energy
     inelastic_distribution : bool
         Whether the inelastic data is a continuous distribution
 
@@ -235,10 +235,7 @@ def do_sab(Ein, elastic_args, inelastic_args, inelastic_distribution):
 
     """
     if inelastic_distribution:
-        # The distribution integral is per unit cross section, so weight it
-        # by the inelastic cross section to combine it with elastic
-        xs = inelastic_args[-1]
-        results = integrate(Ein, *inelastic_args) * xs(Ein)
+        results = sab_table_results(Ein, *inelastic_args)
     else:
         results = _do_sab_inelastic(Ein, *inelastic_args)
     if elastic_args:
@@ -246,6 +243,96 @@ def do_sab(Ein, elastic_args, inelastic_args, inelastic_distribution):
         results = np.add(results, elastic)
 
     return results
+
+
+def sab_table_results(Ein, energy, tables, nearest, xs):
+    """Continuous S(a,b) inelastic moments at one incoming energy, from the
+    results integrated once at each tabulated incoming energy.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    energy : numpy.ndarray of float
+        Tabulated incoming energies in eV
+    tables : numpy.ndarray of float
+        Normalized moments at each tabulated incoming energy, indexed by
+        [table, outgoing group, order or angular bin]
+    nearest : bool
+        Whether to use the table nearest to `Ein`, as OpenMC samples
+        continuous S(a,b) data (a step function between tables), instead of
+        interpolating linearly between the bracketing tables
+    xs : openmc.data.Tabulated1D
+        Inelastic cross section
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Cross section-weighted moments indexed by [outgoing group, order or
+        angular bin]
+
+    """
+    if Ein <= energy[0]:
+        i, f = 0, 0.
+    elif Ein >= energy[-1]:
+        i, f = len(energy) - 2, 1.
+    else:
+        i = np.searchsorted(energy, Ein, side='right') - 1
+        f = (Ein - energy[i]) / (energy[i + 1] - energy[i])
+    if nearest:
+        # As in OpenMC's IncoherentInelasticAE::sample_params
+        result = tables[i + 1] if f > 0.5 else tables[i]
+    else:
+        result = (1. - f) * tables[i] + f * tables[i + 1]
+    return result * xs(Ein)
+
+
+def sab_table_breakpoints(energy, nearest):
+    """Incoming energies where the result of :func:`sab_table_results` has a
+    kink or a jump, which the incoming energy grid must contain.
+
+    Parameters
+    ----------
+    energy : numpy.ndarray of float
+        Tabulated incoming energies in eV
+    nearest : bool
+        Whether the nearest table is used (see :func:`sab_table_results`)
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Break points in eV
+
+    """
+    energy = np.asarray(energy, dtype=float)
+    if not nearest:
+        return energy
+    # The result jumps just above each midpoint (the lower table is used at
+    # the midpoint itself)
+    mid = 0.5 * (energy[:-1] + energy[1:])
+    return np.concatenate((energy[[0, -1]], mid, np.nextafter(mid, np.inf)))
+
+
+def _sab_table(args):
+    """Integrate one continuous S(a,b) table; a helper for a process pool.
+
+    Parameters
+    ----------
+    args : tuple
+        Incoming energy in eV followed by the arguments of
+        :func:`ndpp.integrators.integrate` after the incoming energy
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Moments normalized so that the P0 moments (or all bins) sum to one
+
+    """
+    result = integrate(*args)
+    scatter_format = args[3]
+    total = result[:, 0].sum() if scatter_format == 'legendre' else \
+        result.sum()
+    return result / total if total > 0. else result
 
 
 def _do_sab_elastic(Ein, num_groups, num_angle, scatter_format, group_edges,
