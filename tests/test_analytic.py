@@ -150,3 +150,28 @@ def test_cm_uncorrelated_monte_carlo(b):
     ref = _mc_cm_uncorrelated(awr, Ein, ex, ep, b, edges, 3, 20_000_000)
     # Statistical uncertainty of the reference is about 1e-4
     assert np.allclose(_normalize(result), ref, rtol=0., atol=4e-4)
+
+
+def test_correlated_lab():
+    # Lab-frame correlated data whose cosine PDF at every outgoing energy is
+    # linear, 0.5 (1 + b mu), so the Legendre moments are exactly
+    # [1, b / 3, 0, 0, ...] times the probability of each outgoing group; the
+    # outgoing energy PDF is uniform on [0, 2], so each group's probability is
+    # its overlap with [0, 2] divided by 2
+    edges = np.array([0., 0.5, 1.5, 3.])
+    b = 0.6
+    eout = _tabular([0., 1., 2.], [0.5, 0.5, 0.5])
+    mu = np.array([-1., 1.])
+    mu_tables = [_tabular(mu, 0.5 * (1. + b * mu)) for _ in range(3)]
+    dist = openmc.data.CorrelatedAngleEnergy(
+        np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout],
+        [mu_tables, mu_tables])
+    from ndpp.ndpp import initialize_quadrature
+    mus_grid, wgts = initialize_quadrature(ORDER)
+    result = integrate_generic(dist, 2., edges, 1., ORDER, None, mus_grid,
+                               wgts, False)
+    prob = np.array([0.25, 0.5, 0.25])
+    ref = np.zeros((3, ORDER + 1))
+    ref[:, 0] = prob
+    ref[:, 1] = prob * b / 3.
+    assert np.allclose(result, ref, rtol=0., atol=1e-12)
