@@ -63,14 +63,19 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
    - merging inelastic reactions onto one grid dropped each reaction's last
      grid point, giving zero inelastic scattering at the top energy.
 3. `03-accurate-free-gas.diff`: adds `ndpp/freegas_sab.pyx` from the current
-   package, which the current package uses for isotropic center-of-mass
-   elastic scattering with the constant cross section free-gas kernel. It
-   integrates the kernel in s = sqrt(alpha), where it has no
-   singularity, and agrees with a brute-force double integral to about 1e-8.
-   pyndpp's fixed-grid Sanchez method is off by about 1e-3 for these cases
-   (the legacy Fortran NDPP by about 1e-6), and its histogram output had no
-   backscatter for hydrogen at 2 kT, where Monte Carlo gives 3%. pyndpp's
-   method is still used for anisotropic data and the `'doppler'` kernel.
+   package, which the current package uses for elastic scattering with the
+   constant cross section free-gas kernel. It integrates the kernel in
+   s = sqrt(alpha), where it has no singularity, and agrees with a
+   brute-force double integral to about 1e-8 for isotropic center-of-mass
+   scattering. pyndpp's fixed-grid Sanchez method is off by about 1e-3 for
+   these cases (the legacy Fortran NDPP by about 1e-6), and its histogram
+   output had no backscatter for hydrogen at 2 kT, where Monte Carlo gives
+   3%. Anisotropic center-of-mass data is included exactly (the kernel is
+   weighted by the expected center-of-mass PDF over the target velocities
+   that produce each outgoing velocity) and matches exact-kinematics Monte
+   Carlo, where pyndpp's method was off by up to 6e-2 for a strongly
+   anisotropic test case. pyndpp's method is still used for the `'doppler'`
+   kernel.
 
 The generator also replaces the 2018 Boltzmann constant (CODATA 2014) with the
 current one (CODATA 2018) so temperature-dependent results are comparable.

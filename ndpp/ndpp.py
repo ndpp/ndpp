@@ -106,9 +106,10 @@ class Ndpp(object):
         `doppler` is provided, then the cross section variation is included in
         the free-gas kernel. The `doppler` method can only be used if `0K`
         elastic scattering data is present in the `library`. Defaults to `cxs`.
-        With `cxs` and isotropic center-of-mass scattering, the kernel is
-        integrated to near machine precision by :mod:`ndpp.freegas_sab`;
-        otherwise the method of Sanchez, Previti, and Mostacci is used.
+        With `cxs`, the kernel (including anisotropic center-of-mass
+        scattering) is integrated to near machine precision by
+        :mod:`ndpp.freegas_sab`; with `doppler`, or angular data that is not
+        tabulated, the method of Sanchez, Previti, and Mostacci is used.
     minimum_relative_threshold : float, optional
         The minimum threshold for which outgoing data will be included in the
         output files. Defaults to 1.E-6.

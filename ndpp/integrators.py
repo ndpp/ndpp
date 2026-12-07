@@ -270,16 +270,17 @@ def integrate_twobody_cm_freegas(this, Ein, Eouts, order, mus, awr, kT, xs,
         adist = openmc.stats.Tabular(np.array([-1., 1.]), np.array([0.5, 0.5]),
                                      'histogram')
 
-    # For isotropic center-of-mass scattering with a constant cross section,
-    # the kernel has a closed form in which the cosine integral is smooth;
-    # freegas_sab integrates it to near machine precision
-    if freegas_uses_cxs() and _is_isotropic(adist):
-        if order is not None:
-            return freegas_legendre(Ein, awr, kT, Eouts, order,
-                                    _FREEGAS_TOLERANCE)
-        elif len(mus) - 1 <= _FREEGAS_MAX_BINS:
+    # With a constant cross section, freegas_sab integrates the kernel to near
+    # machine precision, for isotropic or tabulated center-of-mass data
+    if freegas_uses_cxs() and (order is not None or
+                               len(mus) - 1 <= _FREEGAS_MAX_BINS):
+        cm_args = _cm_table(adist)
+        if cm_args is not None:
+            if order is not None:
+                return freegas_legendre(Ein, awr, kT, Eouts, order,
+                                        _FREEGAS_TOLERANCE, *cm_args)
             return freegas_histogram(Ein, awr, kT, Eouts, mus,
-                                     _FREEGAS_TOLERANCE)
+                                     _FREEGAS_TOLERANCE, *cm_args)
 
     # Otherwise, use the method of Sanchez, Previti, and Mostacci. If the
     # angular distribution is ONLY tabular, then the freegas integrands
@@ -300,8 +301,8 @@ def integrate_twobody_cm_freegas(this, Ein, Eouts, order, mus, awr, kT, xs,
     return integral
 
 
-def _is_isotropic(adist):
-    """Return whether a center-of-mass angular distribution is isotropic.
+def _cm_table(adist):
+    """Center-of-mass cosine PDF arguments for :mod:`ndpp.freegas_sab`.
 
     Parameters
     ----------
@@ -310,23 +311,28 @@ def _is_isotropic(adist):
 
     Returns
     -------
-    bool
-        Whether `adist` is uniform on [-1, 1]
+    tuple or None
+        Empty for isotropic scattering; (cosines, PDF, interpolation) for a
+        tabular distribution with histogram or linear-linear interpolation;
+        None for any other distribution
 
     """
     if isinstance(adist, openmc.stats.Uniform):
-        return adist.a == -1. and adist.b == 1.
+        if adist.a == -1. and adist.b == 1.:
+            return ()
+        return None
     if isinstance(adist, openmc.stats.Tabular):
-        x = np.asarray(adist.x)
-        p = np.asarray(adist.p)
+        x = np.asarray(adist.x, dtype=float)
+        p = np.asarray(adist.p, dtype=float)
+        if adist.interpolation not in ('histogram', 'linear-linear'):
+            return None
         if x[0] != -1. or x[-1] != 1.:
-            return False
-        if adist.interpolation == 'histogram':
-            p = p[:-1]
-        elif adist.interpolation != 'linear-linear':
-            return False
-        return bool(np.all(p == p[0]))
-    return False
+            return None
+        p_check = p[:-1] if adist.interpolation == 'histogram' else p
+        if np.all(p_check == p_check[0]):
+            return ()
+        return (x, p, adist.interpolation)
+    return None
 
 
 def integrate_twobody_cm_TAR(this, Ein, Eouts, awr, q_value, order, mus):

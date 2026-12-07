@@ -302,3 +302,78 @@ def test_freegas_dispatch():
                                           KT, xs, mus_grid, wgts)
     ref = freegas_legendre(1., AWR_H1, KT, edges, 2, 1e-7)
     assert np.array_equal(result, ref)
+
+
+def _mc_freegas_anisotropic(awr, Ein, kT, edges, order, b, n, seed=3):
+    """Exact-kinematics Monte Carlo of constant cross section free-gas
+    scattering with center-of-mass cosine PDF 0.5 (1 + b omega), sampled
+    independently of the target velocity as OpenMC does; group Legendre
+    moments normalized so the P0 moments sum to one (E = v^2 units)."""
+    rng = np.random.default_rng(seed)
+    result = np.zeros((len(edges) - 1, order + 1))
+    v_n = np.array([0., 0., np.sqrt(Ein)])
+    for _ in range(n // 1_000_000):
+        m = 1_000_000
+        V = rng.normal(0., np.sqrt(kT / (2. * awr)), (m, 3))
+        weight = np.linalg.norm(v_n - V, axis=1)
+        v_cm = (v_n + awr * V) / (1. + awr)
+        rel = v_n - v_cm
+        speed = np.linalg.norm(rel, axis=1)
+        e_z = rel / speed[:, None]
+        # Center-of-mass cosine by inverting the CDF of 0.5 (1 + b omega)
+        xi = rng.uniform(size=m)
+        omega = (-1. + np.sqrt((1. - b)**2 + 4. * b * xi)) / b
+        phi = rng.uniform(0., 2. * np.pi, m)
+        # Orthonormal basis around the relative velocity
+        t = np.where(np.abs(e_z[:, :1]) < 0.9, [[1., 0., 0.]], [[0., 1., 0.]])
+        e_1 = np.cross(e_z, t)
+        e_1 /= np.linalg.norm(e_1, axis=1)[:, None]
+        e_2 = np.cross(e_z, e_1)
+        sin = np.sqrt(1. - omega**2)
+        direction = (omega[:, None] * e_z + (sin * np.cos(phi))[:, None] * e_1
+                     + (sin * np.sin(phi))[:, None] * e_2)
+        v_out = v_cm + speed[:, None] * direction
+        Eout = np.einsum('ij,ij->i', v_out, v_out)
+        mu = v_out[:, 2] / np.sqrt(Eout)
+        g = np.clip(np.searchsorted(edges, Eout) - 1, 0, len(edges) - 2)
+        for l in range(order + 1):
+            result[:, l] += np.bincount(g, weight * eval_legendre(l, mu),
+                                        minlength=len(edges) - 1)
+    return result / result[:, 0].sum()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('awr, Ein', [(AWR_H1, 0.1), (AWR_H1, 1000.),
+                                      (AWR_O16, 1.)])
+def test_freegas_anisotropic_monte_carlo(awr, Ein):
+    # A strongly anisotropic center-of-mass distribution, through the
+    # integrator's dispatch from tabulated angular data
+    from ndpp.integrators import integrate_twobody_cm_freegas
+    from ndpp.ndpp import initialize_quadrature
+    from ndpp.twobody_fgk import set_freegas_method
+    set_freegas_method(True)
+    b = 0.6
+    table = _tabular([-1., 1.], [0.5 * (1. - b), 0.5 * (1. + b)])
+    angle = openmc.data.AngleDistribution([1e-5, 2e7], [table, table])
+    dist = openmc.data.UncorrelatedAngleEnergy(angle, None)
+    xs = openmc.data.Tabulated1D([1e-5, 2e7], [20., 20.])
+    edges = Ein * np.array([0., 0.2, 0.5, 0.8, 0.95, 1., 1.2, 3., 1e3])
+    mus_grid, wgts = initialize_quadrature(2)
+    result = integrate_twobody_cm_freegas(dist, Ein, edges, 2, None, awr, KT,
+                                          xs, mus_grid, wgts)
+    result /= result[:, 0].sum()
+    ref = _mc_freegas_anisotropic(awr, Ein, KT, edges, 2, b, 10_000_000)
+    # Statistical uncertainty of the reference is about 1e-4
+    assert np.allclose(result, ref, rtol=0., atol=5e-4)
+
+
+def test_freegas_constant_cm_table_is_isotropic():
+    # A constant center-of-mass PDF gives a weight of exactly one
+    from ndpp.freegas_sab import freegas_legendre
+    edges = np.array([0., 0.1, 0.625, 10., 2e7])
+    for Ein in (0.05, 3.):
+        iso = freegas_legendre(Ein, AWR_O16, KT, edges, 2, 1e-9)
+        tab = freegas_legendre(Ein, AWR_O16, KT, edges, 2, 1e-9,
+                               np.array([-1., 0., 1.]),
+                               np.array([0.5, 0.5, 0.5]))
+        assert np.allclose(tab, iso, rtol=0., atol=1e-12)

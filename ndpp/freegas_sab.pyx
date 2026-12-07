@@ -43,6 +43,11 @@ over each group uses adaptive Simpson quadrature split at the incoming energy
 and at the minimum outgoing energy of a target-at-rest collision, where it has
 kinks.
 
+Anisotropic center-of-mass scattering is included exactly, with the
+center-of-mass cosine independent of the target velocity as in OpenMC: the
+kernel at each (E', mu) is multiplied by the ratio computed in
+:func:`cm_weight`.
+
 The integrals are evaluated with an explicit stack and fixed-size arrays (no
 recursion or allocation in the kernels) so that they map directly onto a
 compiled or GPU implementation.
@@ -50,6 +55,8 @@ compiled or GPU implementation.
 """
 
 from libc.math cimport exp, fabs, log, sqrt, M_PI
+
+from scipy.special.cython_special cimport i0e
 
 cimport numpy as np
 import numpy as np
@@ -93,6 +100,13 @@ cdef struct Kernel:
     # Lab cosine bin boundaries (n_moments + 1 of them), or NULL for the
     # Legendre representation
     double* mus
+    # Center-of-mass cosine PDF, tabulated on n_cm points (n_cm = 0 for
+    # isotropic scattering) with histogram (cm_histogram = True) or
+    # linear-linear interpolation
+    int n_cm
+    bint cm_histogram
+    double* cm_mu
+    double* cm_pdf
 
 
 cdef inline void legendre_moments(int n, double mu, double f,
@@ -127,14 +141,16 @@ cdef void gauss_s(Kernel* k, double Eout, double beta, double a, double b,
         s = a + h * _GL_X[i]
         q = s + beta / s
         f = h * _GL_W[i] * exp(-0.25 * q * q)
-        if bin >= 0:
-            result[bin] += f
-            continue
         mu = (k.Ein + Eout - s * s * akt) * inv_b
         if mu > 1.:
             mu = 1.
         elif mu < -1.:
             mu = -1.
+        if k.n_cm > 0:
+            f *= cm_weight(k, Eout, mu)
+        if bin >= 0:
+            result[bin] += f
+            continue
         legendre_moments(k.n_moments, mu, f, result)
 
 
@@ -157,6 +173,76 @@ cdef inline void gauss_split(Kernel* k, double Eout, double beta, double a,
         gauss_s(k, Eout, beta, a, b, bin, result)
 
 
+cdef inline double cm_pdf(Kernel* k, double omega) noexcept nogil:
+    """Center-of-mass cosine PDF at omega."""
+    cdef int i
+    cdef double f
+    if omega <= k.cm_mu[0]:
+        return k.cm_pdf[0]
+    if omega >= k.cm_mu[k.n_cm - 1]:
+        return k.cm_pdf[k.n_cm - 1]
+    i = 0
+    while k.cm_mu[i + 1] < omega:
+        i += 1
+    if k.cm_histogram:
+        return k.cm_pdf[i]
+    f = (omega - k.cm_mu[i]) / (k.cm_mu[i + 1] - k.cm_mu[i])
+    return (1. - f) * k.cm_pdf[i] + f * k.cm_pdf[i + 1]
+
+
+cdef double cm_weight(Kernel* k, double Eout, double mu) noexcept nogil:
+    """Ratio of the anisotropic to the isotropic kernel at (Eout, mu).
+
+    With v and v' the incoming and outgoing neutron velocities (in units
+    where E = v^2) and q = v - v', elastic scattering requires the
+    center-of-mass velocity to lie in the plane bisecting v and v'. At a
+    distance r from the midpoint of v and v' in that plane, the
+    center-of-mass cosine is omega = (r^2 - q^2 / 4) / (r^2 + q^2 / 4). The
+    Maxwellian target distribution, restricted to that plane, is a 2D
+    Gaussian with variance sigma^2 = A kT / (2 (A + 1)^2) per component,
+    centered a distance nu = |d_perp| / (A + 1) from the midpoint, where
+    d_perp is the component of d = ((A - 1) v + (A + 1) v') / 2 normal to q.
+    So r follows a Rice distribution and the weight is 2 E[f(omega(r))],
+    evaluated with Gauss-Legendre quadrature over nu +- 9 sigma. For
+    isotropic scattering, f = 1/2, the weight is exactly 1."""
+    cdef int i
+    cdef double a, b, sin_t, qx, qz, q2, dx, dz, d_perp, nu, sigma2, sigma
+    cdef double r_lo, r_hi, h, r, p, omega, total, norm
+    a = sqrt(k.Ein)
+    b = sqrt(Eout)
+    sin_t = sqrt(max(1. - mu * mu, 0.))
+    # v = (0, a) and v' = (b sin_t, b mu)
+    qx = -b * sin_t
+    qz = a - b * mu
+    q2 = qx * qx + qz * qz
+    dx = 0.5 * (k.awr + 1.) * b * sin_t
+    dz = 0.5 * (k.awr - 1.) * a + 0.5 * (k.awr + 1.) * b * mu
+    if q2 > 0.:
+        d_perp = fabs(dx * qz - dz * qx) / sqrt(q2)
+    else:
+        d_perp = sqrt(dx * dx + dz * dz)
+    nu = d_perp / (k.awr + 1.)
+    sigma2 = k.awr * k.kT / (2. * (k.awr + 1.) * (k.awr + 1.))
+    sigma = sqrt(sigma2)
+
+    r_lo = nu - 9. * sigma
+    if r_lo < 0.:
+        r_lo = 0.
+    r_hi = nu + 9. * sigma
+    h = r_hi - r_lo
+    total = 0.
+    norm = 0.
+    for i in range(N_GAUSS):
+        r = r_lo + h * _GL_X[i]
+        # Rice density (unnormalized; i0e keeps it finite)
+        p = _GL_W[i] * r * exp(-0.5 * (r - nu) * (r - nu) / sigma2) * \
+            i0e(r * nu / sigma2)
+        omega = (r * r - 0.25 * q2) / (r * r + 0.25 * q2) if q2 > 0. else 1.
+        total += p * cm_pdf(k, omega)
+        norm += p
+    return 2. * total / norm if norm > 0. else 1.
+
+
 cdef void mu_integral(Kernel* k, double Eout, double* result) noexcept nogil:
     """Moments of the kernel at Eout, integrated over all lab cosines.
 
@@ -167,7 +253,7 @@ cdef void mu_integral(Kernel* k, double Eout, double* result) noexcept nogil:
     -log(_THRESHOLD) of q_min, i.e. where |s + beta / s| <= R."""
     cdef int l, b
     cdef double akt, beta, sqrt_ein, sqrt_eout, s_lo, s_hi, s_peak
-    cdef double q_min, R, disc, w_lo, w_hi, a_b, b_b
+    cdef double q_min, R, disc, w_lo, w_hi, a_b, b_b, factor
     for l in range(k.n_moments):
         result[l] = 0.
     if Eout <= 0.:
@@ -215,8 +301,9 @@ cdef void mu_integral(Kernel* k, double Eout, double* result) noexcept nogil:
                 gauss_split(k, Eout, beta, a_b, b_b, s_peak, b, result)
 
     # Constant factor of the change of variables
+    factor = akt / (k.Ein * sqrt(4. * M_PI))
     for l in range(k.n_moments):
-        result[l] *= akt / (k.Ein * sqrt(4. * M_PI))
+        result[l] *= factor
 
 
 cdef inline double error_estimate(Kernel* k, double* left, double* right,
@@ -353,7 +440,8 @@ cdef inline double sum_p0(Kernel* k, double* f) noexcept nogil:
 
 
 def freegas_legendre(double Ein, double awr, double kT, double[::1] Eouts,
-                     int order, double tolerance=1.e-8):
+                     int order, double tolerance=1.e-8, cm_mu=None,
+                     cm_pdf=None, cm_interpolation='linear-linear'):
     """Legendre moments of the free-gas kernel in each outgoing group.
 
     Parameters
@@ -370,6 +458,12 @@ def freegas_legendre(double Ein, double awr, double kT, double[::1] Eouts,
         Legendre expansion order (at most 31)
     tolerance : float, optional
         Tolerance on the P0 moments relative to their sum
+    cm_mu, cm_pdf : numpy.ndarray of float, optional
+        Tabulated center-of-mass cosine PDF of the elastic data at `Ein`;
+        isotropic if not given. As in OpenMC, the center-of-mass cosine is
+        independent of the target velocity (see :func:`cm_weight`)
+    cm_interpolation : {'linear-linear', 'histogram'}, optional
+        Interpolation law of the cosine PDF
 
     Returns
     -------
@@ -383,11 +477,13 @@ def freegas_legendre(double Ein, double awr, double kT, double[::1] Eouts,
         raise ValueError(f"Legendre order must be in [0, {MAX_MOMENTS - 1}]")
     k.n_moments = order + 1
     k.mus = NULL
-    return _integrate_groups(&k, Ein, awr, kT, Eouts, tolerance)
+    return _integrate_groups(&k, Ein, awr, kT, Eouts, tolerance, cm_mu,
+                             cm_pdf, cm_interpolation)
 
 
 def freegas_histogram(double Ein, double awr, double kT, double[::1] Eouts,
-                      double[::1] mus, double tolerance=1.e-8):
+                      double[::1] mus, double tolerance=1.e-8, cm_mu=None,
+                      cm_pdf=None, cm_interpolation='linear-linear'):
     """Free-gas kernel integrated over each outgoing group and lab cosine
     bin.
 
@@ -405,6 +501,10 @@ def freegas_histogram(double Ein, double awr, double kT, double[::1] Eouts,
         Increasing lab cosine bin boundaries spanning [-1, 1] (at most 33)
     tolerance : float, optional
         Tolerance on each bin relative to the total
+    cm_mu, cm_pdf : numpy.ndarray of float, optional
+        Center-of-mass cosine PDF, as for :func:`freegas_legendre`
+    cm_interpolation : {'linear-linear', 'histogram'}, optional
+        Interpolation law of the cosine PDF
 
     Returns
     -------
@@ -419,11 +519,13 @@ def freegas_histogram(double Ein, double awr, double kT, double[::1] Eouts,
                          f"[1, {MAX_MOMENTS}]")
     k.n_moments = mus.shape[0] - 1
     k.mus = &mus[0]
-    return _integrate_groups(&k, Ein, awr, kT, Eouts, tolerance)
+    return _integrate_groups(&k, Ein, awr, kT, Eouts, tolerance, cm_mu,
+                             cm_pdf, cm_interpolation)
 
 
 cdef _integrate_groups(Kernel* k, double Ein, double awr, double kT,
-                       double[::1] Eouts, double tolerance):
+                       double[::1] Eouts, double tolerance, cm_mu, cm_pdf,
+                       cm_interpolation):
     """Integrate the kernel set up in k over each outgoing group; shared by
     freegas_legendre and freegas_histogram."""
     cdef int g, l, i, n_pts
@@ -432,8 +534,23 @@ cdef _integrate_groups(Kernel* k, double Ein, double awr, double kT,
     cdef double total[MAX_MOMENTS]
     cdef double[:, ::1] result
 
+    cdef double[::1] x, p
     if Ein <= 0. or awr <= 0. or kT <= 0.:
         raise ValueError("Ein, awr, and kT must be positive")
+    k.n_cm = 0
+    if cm_mu is not None:
+        x = np.ascontiguousarray(cm_mu, dtype=float)
+        p = np.ascontiguousarray(cm_pdf, dtype=float)
+        if x.shape[0] < 2 or x.shape[0] != p.shape[0]:
+            raise ValueError("cm_mu and cm_pdf must have the same length, "
+                             "at least 2")
+        if cm_interpolation not in ('linear-linear', 'histogram'):
+            raise ValueError(f"Unsupported interpolation "
+                             f"'{cm_interpolation}'")
+        k.n_cm = x.shape[0]
+        k.cm_histogram = (cm_interpolation == 'histogram')
+        k.cm_mu = &x[0]
+        k.cm_pdf = &p[0]
     k.Ein = Ein
     k.awr = awr
     k.kT = kT
