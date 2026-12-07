@@ -16,6 +16,7 @@ _MODULES = [
     "kalbach",
     "nbody",
     "freegas",
+    "freegas_sab",
     "twobody_tar",
     "twobody_fgk",
 ]

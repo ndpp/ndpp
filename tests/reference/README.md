@@ -17,7 +17,7 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
 
 ## Why pyndpp is patched
 
-`pyndpp_patches/` holds two patches against that commit (apply with
+`pyndpp_patches/` holds three patches against that commit (apply with
 `patch -p1` in a checkout of the branch):
 
 1. `01-run-as-is.diff`: the minimum needed for pyndpp to run at all on these
@@ -62,6 +62,15 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
      truncating the outgoing energy range; it is now a bounded search;
    - merging inelastic reactions onto one grid dropped each reaction's last
      grid point, giving zero inelastic scattering at the top energy.
+3. `03-accurate-free-gas.diff`: adds `ndpp/freegas_sab.pyx` from the current
+   package, which the current package uses for isotropic center-of-mass
+   elastic scattering with the constant cross section free-gas kernel. It
+   integrates the kernel in s = sqrt(alpha), where it has no
+   singularity, and agrees with a brute-force double integral to about 1e-8.
+   pyndpp's fixed-grid Sanchez method is off by about 1e-3 for these cases
+   (the legacy Fortran NDPP by about 1e-6), and its histogram output had no
+   backscatter for hydrogen at 2 kT, where Monte Carlo gives 3%. pyndpp's
+   method is still used for anisotropic data and the `'doppler'` kernel.
 
 The generator also replaces the 2018 Boltzmann constant (CODATA 2014) with the
 current one (CODATA 2018) so temperature-dependent results are comparable.
@@ -81,6 +90,7 @@ git -C openmc checkout d4044e658a9e5371a06c27e2753282e1fbe79194  # pyndpp
 cd openmc
 patch -p1 < .../tests/reference/pyndpp_patches/01-run-as-is.diff
 patch -p1 < .../tests/reference/pyndpp_patches/02-bug-fixes.diff
+patch -p1 < .../tests/reference/pyndpp_patches/03-accurate-free-gas.diff
 ../pyndpp-env/bin/python setup.py build_ext --inplace
 
 cd .../tests/reference

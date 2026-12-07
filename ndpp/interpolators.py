@@ -43,25 +43,25 @@ def interpolate_kalbach(this, Ein):
         Angular distribution slope versus outgoing energy
 
     """
-    if Ein >= this._energy[-1]:
-        i = len(this._energy) - 2
-    elif Ein <= this._energy[0]:
+    if Ein >= this.energy[-1]:
+        i = len(this.energy) - 2
+    elif Ein <= this.energy[0]:
         i = 0
     else:
-        i = np.searchsorted(this._energy, Ein) - 1
+        i = np.searchsorted(this.energy, Ein) - 1
 
     edist = \
-        interpolate_function(this._energy_out[i], this._energy_out[i + 1],
-                             Ein, this._energy[i], this.energy[i + 1],
+        interpolate_function(this.energy_out[i], this.energy_out[i + 1],
+                             Ein, this.energy[i], this.energy[i + 1],
                              interp_type='unit-base')
     precompound = \
-        interpolate_function(this._precompound[i],
-                             this._precompound[i + 1], Ein,
-                             this._energy[i], this.energy[i + 1],
+        interpolate_function(this.precompound[i],
+                             this.precompound[i + 1], Ein,
+                             this.energy[i], this.energy[i + 1],
                              interp_type='unit-base')
     slope = \
-        interpolate_function(this._slope[i], this._slope[i + 1],
-                             Ein, this._energy[i], this.energy[i + 1],
+        interpolate_function(this.slope[i], this.slope[i + 1],
+                             Ein, this.energy[i], this.energy[i + 1],
                              interp_type='unit-base')
 
     return edist, precompound, slope
@@ -86,7 +86,7 @@ def interpolate_uncorr(this, Ein):
         Angular distribution (isotropic if the data has none)
 
     """
-    edist = interpolate_distribution(this._energy, Ein)
+    edist = interpolate_distribution(this.energy, Ein)
 
     if this.angle:
         adist = interpolate_distribution(this._angle, Ein)
@@ -121,26 +121,26 @@ def interpolate_corr(this, Ein):
         energy distribution
 
     """
-    if Ein >= this._energy[-1]:
-        i = len(this._energy) - 2
-    elif Ein <= this._energy[0]:
+    if Ein >= this.energy[-1]:
+        i = len(this.energy) - 2
+    elif Ein <= this.energy[0]:
         i = 0
     else:
-        i = np.searchsorted(this._energy, Ein) - 1
-    edist = interpolate_function(this._energy_out[i],
-                                 this._energy_out[i + 1], Ein,
-                                 this._energy[i], this._energy[i + 1],
+        i = np.searchsorted(this.energy, Ein) - 1
+    edist = interpolate_function(this.energy_out[i],
+                                 this.energy_out[i + 1], Ein,
+                                 this.energy[i], this.energy[i + 1],
                                  'unit-base')
 
-    domain_low = energy_domain(this._energy_out[i], Ein)
-    domain_high = energy_domain(this._energy_out[i + 1], Ein)
+    domain_low = energy_domain(this.energy_out[i], Ein)
+    domain_high = energy_domain(this.energy_out[i + 1], Ein)
     domain_interp = energy_domain(edist, Ein)
     dE_low = domain_low[1] - domain_low[0]
     dE_high = domain_high[1] - domain_high[0]
     dE_interp = domain_interp[1] - domain_interp[0]
 
     adists = []
-    for eo, Eout in enumerate(edist._x):
+    for eo, Eout in enumerate(edist.x):
         x = (Eout - domain_interp[0]) / dE_interp
         # Now find what the corresponding outgoing energy would be in
         # the low grid for its own value of x
@@ -148,37 +148,37 @@ def interpolate_corr(this, Ein):
 
         # Now find the angular distribution at this Eout on the low grid
         if Eout_low >= domain_low[1]:
-            j = len(this._energy_out[i]._x) - 2
+            j = len(this.energy_out[i].x) - 2
         elif Eout_low <= domain_low[0]:
             j = 0
         else:
-            j = np.searchsorted(this._energy_out[i]._x, Eout_low) - 1
+            j = np.searchsorted(this.energy_out[i].x, Eout_low) - 1
 
         adist_low = \
-            interpolate_function(this._mu[i][j], this._mu[i][j + 1],
-                                 Eout_low, this._energy_out[i]._x[j],
-                                 this._energy_out[i]._x[j + 1], 'unit-base')
+            interpolate_function(this.mu[i][j], this.mu[i][j + 1],
+                                 Eout_low, this.energy_out[i].x[j],
+                                 this.energy_out[i].x[j + 1], 'unit-base')
 
         # Do the same for the high point
         Eout_high = x * dE_high + domain_high[0]
         if Eout_high >= domain_high[1]:
-            j = len(this._energy_out[i + 1]._x) - 2
+            j = len(this.energy_out[i + 1].x) - 2
         elif Eout_high <= domain_high[0]:
             j = 0
         else:
-            j = np.searchsorted(this._energy_out[i + 1]._x, Eout_high) - 1
+            j = np.searchsorted(this.energy_out[i + 1].x, Eout_high) - 1
         adist_high = \
-            interpolate_function(this._mu[i + 1][j],
-                                 this._mu[i + 1][j + 1],
-                                 Eout_high, this._energy_out[i + 1]._x[j],
-                                 this._energy_out[i + 1]._x[j + 1],
+            interpolate_function(this.mu[i + 1][j],
+                                 this.mu[i + 1][j + 1],
+                                 Eout_high, this.energy_out[i + 1].x[j],
+                                 this.energy_out[i + 1].x[j + 1],
                                  'unit-base')
 
         # We now have an angular distribution from the low and high
         # distributions, lets just interpolate between the two to find our
         # current Ein, Eout pair's angular distribution
         adist = interpolate_function(adist_low, adist_high, Ein,
-                                     this._energy[i], this._energy[i + 1],
+                                     this.energy[i], this.energy[i + 1],
                                      'unit-base')
         adists.append(adist)
 
@@ -310,15 +310,15 @@ def _interpolate_AngleDistribution(this, Ein):
         Distribution at Ein
 
     """
-    if Ein >= this._energy[-1]:
-        i = len(this._energy) - 2
-    elif Ein <= this._energy[0]:
+    if Ein >= this.energy[-1]:
+        i = len(this.energy) - 2
+    elif Ein <= this.energy[0]:
         i = 0
     else:
-        i = np.searchsorted(this._energy, Ein) - 1
+        i = np.searchsorted(this.energy, Ein) - 1
 
-    return interpolate_function(this._mu[i], this._mu[i + 1], Ein,
-                                this._energy[i], this._energy[i + 1],
+    return interpolate_function(this.mu[i], this.mu[i + 1], Ein,
+                                this.energy[i], this.energy[i + 1],
                                 interp_type='unit-base')
 
 
@@ -339,27 +339,27 @@ def _interpolate_ContinuousTabularDistribution(this, Ein):
         Distribution at Ein
 
     """
-    if Ein >= this._energy[-1]:
-        i = len(this._energy) - 2
-    elif Ein <= this._energy[0]:
+    if Ein >= this.energy[-1]:
+        i = len(this.energy) - 2
+    elif Ein <= this.energy[0]:
         i = 0
     else:
-        i = np.searchsorted(this._energy, Ein) - 1
+        i = np.searchsorted(this.energy, Ein) - 1
 
     # Read number of interpolation regions and incoming energies
-    if len(this._interpolation) == 1:
-        histogram_interp = (this._interpolation[0] == 1)
+    if len(this.interpolation) == 1:
+        histogram_interp = (this.interpolation[0] == 1)
     else:
         histogram_interp = False
 
     # If histogram interpolation, we will just be using the i-th bin
     if histogram_interp:
         # Then just take our current point
-        return this._energy_out[i]
+        return this.energy_out[i]
     else:
-        return interpolate_function(this._energy_out[i],
-                                    this._energy_out[i + 1], Ein,
-                                    this._energy[i], this._energy[i + 1],
+        return interpolate_function(this.energy_out[i],
+                                    this.energy_out[i + 1], Ein,
+                                    this.energy[i], this.energy[i + 1],
                                     interp_type='unit-base')
 
 
@@ -380,15 +380,15 @@ def _interpolate_ArbitraryTabulatedDistribution(this, Ein):
         Distribution at Ein
 
     """
-    if Ein >= this._energy[-1]:
-        i = len(this._energy) - 2
-    elif Ein <= this._energy[0]:
+    if Ein >= this.energy[-1]:
+        i = len(this.energy) - 2
+    elif Ein <= this.energy[0]:
         i = 0
     else:
-        i = np.searchsorted(this._energy, Ein) - 1
+        i = np.searchsorted(this.energy, Ein) - 1
 
-    new = interpolate_function(this._pdf[i], this._pdf[i + 1], Ein,
-                               this._energy[i], this._energy[i + 1],
+    new = interpolate_function(this.pdf[i], this.pdf[i + 1], Ein,
+                               this.energy[i], this.energy[i + 1],
                                interp_type='unit-base')
 
     return new
@@ -421,40 +421,40 @@ def _interpolate_Tabulated1D(this, that, my_in, this_in, that_in, interp_type):
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
-            x, y = this._x, this._y
+            x, y = this.x, this.y
         else:
-            x, y = that._x, that._y
+            x, y = that.x, that.y
     elif interp_type == 'linear':
         f = (my_in - this_in) / (that_in - this_in)
-        if np.array_equal(this._x, that._x):
-            x = this._x
-            y = (1. - f) * this._y + f * that._y
+        if np.array_equal(this.x, that.x):
+            x = this.x
+            y = (1. - f) * this.y + f * that.y
 
         else:
-            x = np.union1d(this._x, that._x)
+            x = np.union1d(this.x, that.x)
             y = (1. - f) * this(x) + f * that(x)
     elif interp_type == 'unit-base':
         # The first step is to convert this and that to a 'unit-base',
         # that is, an x,y grid whose domain is [0,1] instead of its current
         # domain.
         # First, get a common x grid structure between this and that
-        this_dx = this._x[-1] - this._x[0]
+        this_dx = this.x[-1] - this.x[0]
         if this_dx > 0.:
             inv_dx = 1. / this_dx
         else:
             inv_dx = 0.
-        ub_this_x = inv_dx * (this._x - this._x[0])
+        ub_this_x = inv_dx * (this.x - this.x[0])
 
-        that_dx = that._x[-1] - that._x[0]
+        that_dx = that.x[-1] - that.x[0]
         if that_dx > 0.:
             inv_dx = 1. / that_dx
         else:
             inv_dx = 0.
-        ub_that_x = inv_dx * (that._x - that._x[0])
+        ub_that_x = inv_dx * (that.x - that.x[0])
 
         ub_x = np.union1d(ub_this_x, ub_that_x)
-        ub_x_this = this._x[0] + ub_x * this_dx
-        ub_x_that = that._x[0] + ub_x * that_dx
+        ub_x_this = this.x[0] + ub_x * this_dx
+        ub_x_that = that.x[0] + ub_x * that_dx
 
         # Get our interpolant
         f = (my_in - this_in) / (that_in - this_in)
@@ -464,7 +464,7 @@ def _interpolate_Tabulated1D(this, that, my_in, this_in, that_in, interp_type):
         x = (1. - f) * ub_x_this + f * ub_x_that
 
     # Assume we can use breakpoints and interpolation from this
-    new = openmc.data.Tabulated1D(x, y, this._breakpoints, this._interpolation)
+    new = openmc.data.Tabulated1D(x, y, this.breakpoints, this.interpolation)
     return new
 
 
@@ -707,18 +707,18 @@ def _interpolate_Tabular(this, that, my_in, this_in, that_in, interp_type):
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
-            x, p = this._x, this._p
+            x, p = this.x, this.p
         else:
-            x, p = that._x, that._p
+            x, p = that.x, that.p
 
     elif interp_type == 'linear':
         f = (my_in - this_in) / (that_in - this_in)
-        if np.array_equal(this._x, that._x):
-            x = this._x
-            p = (1. - f) * this._p + f * that._p
+        if np.array_equal(this.x, that.x):
+            x = this.x
+            p = (1. - f) * this.p + f * that.p
 
         else:
-            x = np.union1d(this._x, that._x)
+            x = np.union1d(this.x, that.x)
             p = (1. - f) * pdf(this, x) + f * pdf(that, x)
 
     elif interp_type == 'unit-base':
@@ -726,23 +726,23 @@ def _interpolate_Tabular(this, that, my_in, this_in, that_in, interp_type):
         # that is, an x grid whose domain is [0,1] instead of its current
         # domain.
         # First, get a common x grid structure between this and that
-        this_dx = this._x[-1] - this._x[0]
+        this_dx = this.x[-1] - this.x[0]
         if this_dx > 0.:
             inv_dx = 1. / this_dx
         else:
             inv_dx = 0.
-        ub_this_x = inv_dx * (this._x - this._x[0])
+        ub_this_x = inv_dx * (this.x - this.x[0])
 
-        that_dx = that._x[-1] - that._x[0]
+        that_dx = that.x[-1] - that.x[0]
         if that_dx > 0.:
             inv_dx = 1. / that_dx
         else:
             inv_dx = 0.
-        ub_that_x = inv_dx * (that._x - that._x[0])
+        ub_that_x = inv_dx * (that.x - that.x[0])
 
         ub_x = np.union1d(ub_this_x, ub_that_x)
-        ub_x_this = this._x[0] + ub_x * this_dx
-        ub_x_that = that._x[0] + ub_x * that_dx
+        ub_x_this = this.x[0] + ub_x * this_dx
+        ub_x_that = that.x[0] + ub_x * that_dx
 
         # Get our interpolant
         if that_in - this_in > 0.:
@@ -759,13 +759,13 @@ def _interpolate_Tabular(this, that, my_in, this_in, that_in, interp_type):
     p[p < 0] = 0.
 
     # Make sure that p is normalized still
-    if this._interpolation == 'histogram':
+    if this.interpolation == 'histogram':
         area = np.sum(np.diff(x) * p[:-1])
     else:
         area = np.trapezoid(p, x)
     if area > 0.:
         p = np.divide(p, area)
-    new = openmc.stats.Tabular(x, p, this._interpolation,
+    new = openmc.stats.Tabular(x, p, this.interpolation,
                                ignore_negative=True)
 
     return new
@@ -876,7 +876,7 @@ def _uniform_to_tabular(this):
     openmc.stats.Tabular
 
     """
-    prob = 1. / (this._b - this._a)
-    t = openmc.stats.Tabular(np.array([this._a, this._b]),
+    prob = 1. / (this.b - this.a)
+    t = openmc.stats.Tabular(np.array([this.a, this.b]),
                              np.array([prob, prob]), 'histogram')
     return t

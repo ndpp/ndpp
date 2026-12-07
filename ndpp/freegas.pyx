@@ -4,6 +4,19 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
+"""Inner integrals of the free-gas kernel of Sanchez, Previti, and Mostacci.
+
+These evaluate, for one outgoing energy, the kernel at a set of lab cosines,
+either for a constant target cross section (``cxs``) or including its
+variation with relative energy (``doppler``).
+
+The method is from R. Sanchez, A. Previti, and D. Mostacci, "New derivation
+of Blackshow-Murray's formula for the Doppler-broadened scattering kernel and
+calculation of the angular moments via Lagrange interpolation," *Annals of
+Nuclear Energy*, **87**, 113-125 (2016).
+
+"""
+
 from libc.math cimport sqrt, exp
 
 from scipy.special.cython_special cimport i0e
@@ -13,15 +26,7 @@ import numpy as np
 
 from .bisect cimport bisect
 from .cevals cimport *
-from .cconstants cimport HISTOGRAM, LINLIN, LINLOG, LOGLIN, LOGLOG
-
-"""
-The Free-Gas Kernel method used in this code is from
-Sanchez, Richard, Alberto Previti, and Domiziano Mostacci.
-"New derivation of Blackshow–Murrays formula for the Doppler-broadened
-scattering kernel and calculation of the angular moments via Lagrange
-interpolation." Annals of Nuclear Energy 87 (2016): 113-125.
-"""
+from .cconstants cimport LINLIN
 
 
 cdef double _X_EXP = 30.
@@ -56,7 +61,8 @@ cdef double _integrand(double Er, double Eout, double Estar, double E0,
 
 
 cdef void calc_Er_integral_cxs(double[::1] mus, double Eout, double Ein,
-                               double beta, double alpha, double awr, double kT,
+                               double beta, double alpha, double awr,
+                               double kT,
                                double half_beta_2, double[::1] adist_x,
                                double[::1] adist_p, int adist_interp,
                                double[::1] xs_x, double[::1] xs_y,
@@ -118,9 +124,9 @@ cdef void calc_Er_integral_doppler(double[::1] mus, double Eout, double Ein,
 
     cdef double root_in_out, E0, Estar, most_of_eta, b, xc, minE, maxE, value
     cdef double inv_kappa, G, most_of_mu_cm, Epoint, mu_l
-    cdef long i, start, end, s, p, k, u
+    cdef long i, start, end, s, p, u
     cdef long interp_type
-    cdef double Elo, Ehi, xslo, xshi, dE, Esub_lo, Esub_hi, temp_value, xs_Ein
+    cdef double Elo, Ehi, xslo, xshi, dE, Esub_lo, temp_value, xs_Ein
 
     root_in_out = sqrt(Ein * Eout)
     for u in range(mus.shape[0]):
@@ -155,7 +161,6 @@ cdef void calc_Er_integral_doppler(double[::1] mus, double Eout, double Ein,
         interp_type = LINLIN
 
         value = 0.
-        k = 0
         for i in range(start, end + 1):
             if i == start:
                 Elo = minE

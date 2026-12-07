@@ -175,3 +175,130 @@ def test_correlated_lab():
     ref[:, 0] = prob
     ref[:, 1] = prob * b / 3.
     assert np.allclose(result, ref, rtol=0., atol=1e-12)
+
+
+# Atomic weight ratios of H-1 and O-16, and room temperature in eV
+AWR_H1 = 0.999167
+AWR_O16 = 15.857510
+KT = 0.0253
+
+
+def _freegas_reference(Ein, awr, kT, edges, order):
+    """Brute-force double integral of the constant cross section,
+    isotropic center-of-mass free-gas kernel,
+
+    M[g, l] = int_g dE' int dmu P_l(mu) sqrt(E'/E) S(alpha, beta),
+
+    directly in the lab cosine (not the s = sqrt(alpha) form used by
+    ndpp.freegas_sab), normalized so the P0 moments sum to one."""
+    def kernel(mu, Eout, l):
+        alpha = max((Ein + Eout - 2. * mu * np.sqrt(Ein * Eout)) /
+                    (awr * kT), 1e-300)
+        beta = (Eout - Ein) / kT
+        return (np.sqrt(Eout / Ein) *
+                np.exp(-(alpha + beta)**2 / (4. * alpha)) /
+                np.sqrt(4. * np.pi * alpha) * eval_legendre(l, mu))
+
+    def inner(Eout, l):
+        # The kernel is sharply peaked near mu = 1 when Eout ~ Ein
+        return integrate.quad(kernel, -1., 1., args=(Eout, l), epsabs=0.,
+                              epsrel=1e-11, limit=400,
+                              points=[0.9, 0.99, 0.999])[0]
+
+    Emax = min((np.sqrt(Ein) + 40. * np.sqrt(kT * (awr + 1.) / awr) + 1.)**2,
+               edges[-1])
+    result = np.zeros((len(edges) - 1, order + 1))
+    for g in range(len(edges) - 1):
+        lo, hi = edges[g], min(edges[g + 1], Emax)
+        if lo >= hi:
+            continue
+        points = [p for p in (Ein, 0.5 * Ein, 2. * Ein) if lo < p < hi]
+        for l in range(order + 1):
+            result[g, l] = integrate.quad(inner, lo, hi, args=(l,),
+                                          epsabs=0., epsrel=1e-10, limit=400,
+                                          points=points or None)[0]
+    return result / result[:, 0].sum()
+
+
+@pytest.mark.parametrize('awr, Ein, edges', [
+    (AWR_H1, 1., [0., 0.625, 2e7]),
+    (AWR_O16, 0.1, [0., 0.1, 0.625, 2e7]),
+])
+def test_freegas_brute_force(awr, Ein, edges):
+    from ndpp.freegas_sab import freegas_legendre
+    edges = np.array(edges)
+    result = freegas_legendre(Ein, awr, KT, edges, 1, 1e-7)
+    ref = _freegas_reference(Ein, awr, KT, edges, 1)
+    assert np.allclose(result, ref, rtol=0., atol=1e-7)
+
+
+def _mc_freegas_histogram(awr, Ein, kT, edges, mus, n, seed=7):
+    """Exact-kinematics Monte Carlo of constant cross section, isotropic
+    center-of-mass free-gas scattering, tallied by outgoing group and lab
+    cosine bin (energies in units where E = v^2)."""
+    rng = np.random.default_rng(seed)
+    result = np.zeros((len(edges) - 1, len(mus) - 1))
+    v_n = np.array([0., 0., np.sqrt(Ein)])
+    for _ in range(n // 1_000_000):
+        m = 1_000_000
+        # Target velocities, weighted by the relative speed (the collision
+        # rate for a constant cross section)
+        V = rng.normal(0., np.sqrt(kT / (2. * awr)), (m, 3))
+        weight = np.linalg.norm(v_n - V, axis=1)
+        v_cm = (v_n + awr * V) / (1. + awr)
+        speed = np.linalg.norm(v_n - v_cm, axis=1)
+        mu_cm = rng.uniform(-1., 1., m)
+        phi = rng.uniform(0., 2. * np.pi, m)
+        sin = np.sqrt(1. - mu_cm**2)
+        omega = np.stack([sin * np.cos(phi), sin * np.sin(phi), mu_cm],
+                         axis=1)
+        v_out = v_cm + speed[:, None] * omega
+        Eout = np.einsum('ij,ij->i', v_out, v_out)
+        mu = v_out[:, 2] / np.sqrt(Eout)
+        g = np.clip(np.searchsorted(edges, Eout) - 1, 0, len(edges) - 2)
+        b = np.clip(np.searchsorted(mus, mu) - 1, 0, len(mus) - 2)
+        np.add.at(result, (g, b), weight)
+    return result / result.sum()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('Ein', [0.05, 1.])
+def test_freegas_histogram_monte_carlo(Ein):
+    from ndpp.freegas_sab import freegas_histogram
+    edges = np.array([0., 0.625, 2e7])
+    mus = np.linspace(-1., 1., 9)
+    result = freegas_histogram(Ein, AWR_H1, KT, edges, mus, 1e-7)
+    ref = _mc_freegas_histogram(AWR_H1, Ein, KT, edges, mus, 10_000_000)
+    # Statistical uncertainty of the reference is about 1e-4
+    assert np.allclose(result, ref, rtol=0., atol=5e-4)
+
+
+def test_freegas_histogram_consistent_with_legendre():
+    # The bins of the histogram sum to the P0 moment of each group
+    from ndpp.freegas_sab import freegas_histogram, freegas_legendre
+    edges = np.array([0., 0.1, 0.625, 10., 2e7])
+    mus = np.linspace(-1., 1., 21)
+    for Ein in (0.01, 0.5, 5.):
+        hist = freegas_histogram(Ein, AWR_O16, KT, edges, mus, 1e-9)
+        leg = freegas_legendre(Ein, AWR_O16, KT, edges, 0, 1e-9)
+        assert np.allclose(hist.sum(axis=1), leg[:, 0], rtol=0., atol=1e-8)
+
+
+def test_freegas_dispatch():
+    # Isotropic CM elastic scattering with the constant cross section kernel
+    # uses ndpp.freegas_sab
+    from ndpp.freegas_sab import freegas_legendre
+    from ndpp.integrators import integrate_twobody_cm_freegas
+    from ndpp.ndpp import initialize_quadrature
+    from ndpp.twobody_fgk import set_freegas_method
+    set_freegas_method(True)
+    angle = openmc.data.AngleDistribution(
+        [1e-5, 2e7], [openmc.stats.Uniform(-1., 1.)] * 2)
+    dist = openmc.data.UncorrelatedAngleEnergy(angle, None)
+    xs = openmc.data.Tabulated1D([1e-5, 2e7], [20., 20.])
+    edges = np.array([0., 0.625, 2e7])
+    mus_grid, wgts = initialize_quadrature(2)
+    result = integrate_twobody_cm_freegas(dist, 1., edges, 2, None, AWR_H1,
+                                          KT, xs, mus_grid, wgts)
+    ref = freegas_legendre(1., AWR_H1, KT, edges, 2, 1e-7)
+    assert np.array_equal(result, ref)

@@ -1,3 +1,13 @@
+
+
+"""Constants shared by the Cython kernels.
+
+Quadrature points and weights, the number of outgoing energy points and the
+composite Simpson's 3/8 weights used for outgoing energy integrals, and
+integer codes for interpolation laws and angular distribution types (used
+in place of the strings of :mod:`openmc.stats` inside compiled loops).
+
+"""
 from scipy.special import roots_sh_legendre
 import numpy as np
 

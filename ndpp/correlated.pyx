@@ -4,6 +4,15 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
+"""Correlated tabular energy-angle distributions (ENDF law 61).
+
+At an incoming energy, each tabulated outgoing energy has its own cosine
+distribution; as in OpenMC, the cosine distribution of the nearest tabulated
+outgoing energy is used. Continuous cosine distributions are integrated with
+quadrature and discrete ones exactly.
+
+"""
+
 from openmc.stats import Tabular, Uniform, Discrete
 import numpy as np
 
@@ -21,8 +30,8 @@ cdef class Correlated(EnergyAngle_Cython):
         # Find the maximum dimension for the angular distribution data
         max_x = 0
         for i in range(num_adists):
-            if len(adists[i]._x) > max_x:
-                max_x = len(adists[i]._x)
+            if len(adists[i].x) > max_x:
+                max_x = len(adists[i].x)
 
         # Now store the data
         self.adists_x = cvarray(shape=(num_adists, max_x),
@@ -34,13 +43,13 @@ cdef class Correlated(EnergyAngle_Cython):
         self.adists_interp = cvarray(shape=(num_adists,),
                                      itemsize=sizeof(int), format="i")
         self.adists_dim = cvarray(shape=(num_adists,), itemsize=sizeof(int),
-                                   format="i")
+                                  format="i")
 
         for i in range(num_adists):
-            self.adists_dim[i] = len(adists[i]._x)
+            self.adists_dim[i] = len(adists[i].x)
             for j in range(self.adists_dim[i]):
-                self.adists_x[i, j] = adists[i]._x[j]
-                self.adists_p[i, j] = adists[i]._p[j]
+                self.adists_x[i, j] = adists[i].x[j]
+                self.adists_p[i, j] = adists[i].p[j]
             # The interpolation law only applies to tabular distributions
             self.adists_interp[i] = LINLIN
             if isinstance(adists[i], Tabular):
@@ -54,18 +63,9 @@ cdef class Correlated(EnergyAngle_Cython):
             else:
                 raise ValueError("Invalid Angular Distribution Type")
 
-        self.edist_x = edist._x
-        self.edist_p = edist._p
-        if edist._interpolation == 'histogram':
-            self.edist_interpolation = HISTOGRAM
-        elif edist._interpolation == 'linear-linear':
-            self.edist_interpolation = LINLIN
-        elif edist._interpolation == 'linear-log':
-            self.edist_interpolation = LINLOG
-        elif edist._interpolation == 'log-linear':
-            self.edist_interpolation = LOGLIN
-        elif edist._interpolation == 'log-log':
-            self.edist_interpolation = LOGLOG
+        self.edist_x = edist.x
+        self.edist_p = edist.p
+        self.edist_interpolation = interpolation_code(edist.interpolation)
 
         # Set the Eout min and max attributes
         self.Eout_min = self.edist_x[0]
@@ -155,7 +155,7 @@ cdef class Correlated(EnergyAngle_Cython):
             Eout_lo = Eouts[g]
             Eout_hi = Eouts[g + 1]
 
-            # If our group is below the possible outgoing energies, just skip it
+            # Skip groups below the possible outgoing energies
             if Eout_hi < self.Eout_min:
                 continue
             # If our group is above the max energy then we are all done
@@ -224,7 +224,7 @@ cdef class Correlated(EnergyAngle_Cython):
             Eout_lo = Eouts[g]
             Eout_hi = Eouts[g + 1]
 
-            # If our group is below the possible outgoing energies, just skip it
+            # Skip groups below the possible outgoing energies
             if Eout_hi < self.Eout_min:
                 continue
             # If our group is above the max energy then we are all done

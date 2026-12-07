@@ -503,11 +503,11 @@ def _do_sab_inelastic(Ein, num_groups, num_angle, scatter_format, group_edges,
     """
     result = np.zeros((num_groups, num_angle))
 
-    if Ein < xs._x[0] or Ein > xs._x[-1]:
+    if Ein < xs.x[0] or Ein > xs.x[-1]:
         return result
 
-    j = np.searchsorted(xs._x, Ein) - 1
-    f = (Ein - xs._x[j]) / (xs._x[j + 1] - xs._x[j])
+    j = np.searchsorted(xs.x, Ein) - 1
+    f = (Ein - xs.x[j]) / (xs.x[j + 1] - xs.x[j])
 
     # Get the cross section value
     xs_val = xs(Ein)

@@ -7,16 +7,16 @@ matrices (as Legendre moments or angular histograms) and the fission energy
 spectra (total, prompt, and per-delayed-group) needed to tally multi-group
 cross sections with continuous-energy transport.
 
-The incoming energy grid is built by :func:`ndpp.evaluators.linearizer_wrapper`,
-which adds points until the processed data can be linearly interpolated to
-within the requested tolerance. The incoming energy range is split into
-subdomains that are processed in parallel with :class:`multiprocessing.Pool`.
+The incoming energy grid is built by
+:func:`ndpp.evaluators.linearizer_wrapper`, which adds points until the
+processed data can be linearly interpolated to within the requested tolerance.
+The incoming energy range is split into subdomains that are processed in
+parallel with :class:`multiprocessing.Pool`.
 
 """
 
 from collections.abc import MutableMapping
 from multiprocessing import Pool
-import sys
 from numbers import Integral, Real
 from functools import reduce
 
@@ -63,8 +63,8 @@ _K_LAGRANGE = 20
 
 
 class Ndpp(object):
-    """Nuclear data pre-processor.  This class takes an OpenMC HDF5 nuclear data
-    library and pre-computes the data needed to most efficiently tally
+    """Nuclear data pre-processor.  This class takes an OpenMC HDF5 nuclear
+    data library and pre-computes the data needed to most efficiently tally
     multi-group cross section data with secondary particle distributions like
     scattering moment matrices and fission energy spectra.
 
@@ -106,10 +106,14 @@ class Ndpp(object):
         `doppler` is provided, then the cross section variation is included in
         the free-gas kernel. The `doppler` method can only be used if `0K`
         elastic scattering data is present in the `library`. Defaults to `cxs`.
+        With `cxs` and isotropic center-of-mass scattering, the kernel is
+        integrated to near machine precision by :mod:`ndpp.freegas_sab`;
+        otherwise the method of Sanchez, Previti, and Mostacci is used.
     minimum_relative_threshold : float, optional
         The minimum threshold for which outgoing data will be included in the
         output files. Defaults to 1.E-6.
-    library : openmc.data.IncidentNeutron or openmc.data.ThermalScattering, optional
+    library : openmc.data.IncidentNeutron or openmc.data.ThermalScattering, \
+              optional
         Library to process directly; when given, `filepath` and `is_neutron`
         are not used to read data and `filepath` may be None.
 
@@ -366,10 +370,10 @@ class Ndpp(object):
     @order.setter
     def order(self, order):
         cv.check_type('order', order, Integral)
-        if self.scatter_format is 'legendre':
+        if self.scatter_format == 'legendre':
             cv.check_greater_than('order', order, 0, equality=True)
             cv.check_less_than('order', order, 10, equality=True)
-        elif self.scatter_format is 'histogram':
+        elif self.scatter_format == 'histogram':
             cv.check_greater_than('order', order, 0, equality=False)
         self._order = order
 
@@ -618,7 +622,8 @@ class Ndpp(object):
         else:
             elastic_args = ()
 
-        if isinstance(inelastic_dist, openmc.data.IncoherentInelasticAEDiscrete):
+        if isinstance(inelastic_dist,
+                      openmc.data.IncoherentInelasticAEDiscrete):
             mu_data = np.asarray(inelastic_dist.mu_out)
             Eout_data = np.asarray(inelastic_dist.energy_out)
 
@@ -886,8 +891,8 @@ class Ndpp(object):
             rxn = self.library.reactions[r]
             include = False
             for p in rxn.products:
-                if (p.particle == 'neutron' and p.emission_mode == 'prompt') \
-                    and rxn.xs[strT].x[0] < self.group_edges[-1]:
+                if (p.particle == 'neutron' and p.emission_mode == 'prompt'
+                        and rxn.xs[strT].x[0] < self.group_edges[-1]):
 
                     products.append(p)
                     include = True
@@ -1150,7 +1155,8 @@ class Ndpp(object):
                 # We only do this for the first reaction type since all will be
                 # the same
                 for p in (rxn.derived_products + rxn.products):
-                    if p.particle == 'neutron' and p.emission_mode == 'delayed':
+                    if (p.particle == 'neutron' and
+                            p.emission_mode == 'delayed'):
                         n_delayed += 1
                 first_rxn = False
 
@@ -1227,7 +1233,7 @@ class Ndpp(object):
             # We dont need to combine all x/s grids, since they are all the
             # same. We will also use the xs data from the first entry in rxns
             # and xs_funcs, since that will be the MT=18 channel
-            xs_grid = np.unique(np.clip(xs_funcs[0]._x, self.group_edges[0],
+            xs_grid = np.unique(np.clip(xs_funcs[0].x, self.group_edges[0],
                                         self.group_edges[-1]))
 
             # Combine the reaction grids
@@ -1460,7 +1466,7 @@ def get_inelastic_xs(Eins, rxns, xs_func):
     for r, rxn in enumerate(rxns):
         xs = xs_func[r]
         for e, Ein in enumerate(Eins):
-            if Ein > xs._x[0]:
+            if Ein > xs.x[0]:
                 inelastic_xs[e] += xs(Ein)
 
     return inelastic_xs

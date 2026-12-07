@@ -4,6 +4,16 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
+r"""Uncorrelated energy-angle distributions.
+
+The outgoing energy and cosine are independent:
+:math:`f(E', \mu) = f(E') g(\mu)`. In the lab frame the outgoing group
+integrals therefore separate into an energy integral and a cosine integral;
+in the center-of-mass frame they are performed by
+:class:`ndpp.energyangledist.EnergyAngle_Cython`.
+
+"""
+
 import numpy as np
 
 from .distributions import as_angular_tabular, interpolation_code, \
@@ -51,9 +61,9 @@ cdef class Uncorrelated(EnergyAngle_Cython):
         and expanded via Legendre polynomials
         """
 
-        cdef int g, eo, l, p
+        cdef int g, l, p
         cdef double Eout_hi, Eout_lo
-        cdef double mu_l_min, dE, Eout, dmu, u, value
+        cdef double value
         cdef double[::1] angle_integral
         cdef np.ndarray[np.double_t, ndim=2] integral
 
@@ -70,7 +80,7 @@ cdef class Uncorrelated(EnergyAngle_Cython):
             Eout_lo = Eouts[g]
             Eout_hi = Eouts[g + 1]
 
-            # If our group is below the possible outgoing energies, just skip it
+            # Skip groups below the possible outgoing energies
             if Eout_hi < self.Eout_min:
                 continue
             # If our group is above the max energy then we are all done
@@ -91,9 +101,9 @@ cdef class Uncorrelated(EnergyAngle_Cython):
         and expanded in the histogram bins defined by mus
         """
 
-        cdef int g, eo, l, p
+        cdef int g, l, p
         cdef double Eout_hi, Eout_lo
-        cdef double mu_l_min, dE, Eout, dmu, u, value
+        cdef double dmu, u, value
         cdef double[::1] angle_integral
         cdef np.ndarray[np.double_t, ndim=2] integral
 
@@ -113,7 +123,7 @@ cdef class Uncorrelated(EnergyAngle_Cython):
             Eout_lo = Eouts[g]
             Eout_hi = Eouts[g + 1]
 
-            # If our group is below the possible outgoing energies, just skip it
+            # Skip groups below the possible outgoing energies
             if Eout_hi < self.Eout_min:
                 continue
             # If our group is above the max energy then we are all done
@@ -128,4 +138,3 @@ cdef class Uncorrelated(EnergyAngle_Cython):
                     _integrate_dist(self.edist, Eout_lo, Eout_hi)
 
         return integral
-

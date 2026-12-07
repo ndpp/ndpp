@@ -12,7 +12,7 @@ import numpy as np
 
 import openmc.stats
 from openmc.data import KalbachMann, UncorrelatedAngleEnergy, \
-    CorrelatedAngleEnergy, LevelInelastic, NBodyPhaseSpace, Uniform
+    CorrelatedAngleEnergy, LevelInelastic, NBodyPhaseSpace
 from .interpolators import *
 from .distributions import as_angular_tabular
 from .uncorrelated import Uncorrelated
@@ -20,30 +20,15 @@ from .correlated import Correlated
 from .kalbach import KM
 from .nbody import NBody
 from .twobody_tar import TwoBody_TAR
-from .twobody_fgk import TwoBody_FGK
+from .twobody_fgk import TwoBody_FGK, freegas_uses_cxs
+from .freegas_sab import freegas_legendre, freegas_histogram, \
+    MAX_BINS as _FREEGAS_MAX_BINS
 
 
-# The free-gas kernel (FGK) functions asymptotically go to zero as outgoing
-# energy varies for a given value of mu. We dont want to integrate over all
-# that space. The following constants are used in identifying a more useful
-# range to integrate over
-
-# This term sets the fraction of the peak (for a given mu) of the FGK function
-# to look for when finding the lower and upper Eout values of integration
-_FGK_ROOT_TOL = 1.e-2
-
-# These are constants we initialize once instead of every time through that are
-# used during the search for the FGK roots
-# The mu value to use on the back-scatter end to find the roots
-_MU_BACK = np.array([-1.])
-# The mu value to use on the front-scatter end to find the roots
-# We dont use mu = 1. since the function behaves poorly there
-_MU_FWD = np.array([0.9])
-# Set the mu interpolant to extend the range found at _MU_BACK and _MU_BACK
-# all the way to a forward-scatter mu of 1.0
-_INTERP_MU = (_MU_FWD[0] - (_MU_BACK[0])) * 0.5
-# Store space for our results
-_FGK_RESULT = np.empty_like(_MU_BACK)
+# Relative tolerance of the free-gas integration of freegas_sab; its cost
+# grows slowly with accuracy, so this is set well below the tolerance of the
+# incoming energy grid
+_FREEGAS_TOLERANCE = 1.e-7
 
 
 def integrate(Ein, this, Eouts, scatter_format, cm, awr, freegas_cutoff, kT,
@@ -181,10 +166,10 @@ def _preprocess_uncorr(this, Ein):
     # Do not proceed if we have a Discrete angular distribution;
     # This will require a special integration routine which until encountered,
     # has not been implemented.
-    # This check assumes all angular distributuons within this._mu will be of
-    # the same type
+    # This check assumes all angular distributions within this.angle.mu will be
+    # of the same type
 
-    if this._angle and isinstance(this._angle._mu[0], openmc.stats.Discrete):
+    if this.angle and isinstance(this.angle.mu[0], openmc.stats.Discrete):
         raise NotImplementedError("Integration of a discrete angular "
                                   "distribution in the center-of-mass "
                                   "has not been implemented")
@@ -279,13 +264,25 @@ def integrate_twobody_cm_freegas(this, Ein, Eouts, order, mus, awr, kT, xs,
     """
 
     # Generate the incoming distribution via interpolation
-    if this._angle:
-        adist = interpolate_distribution(this._angle, Ein)
+    if this.angle:
+        adist = interpolate_distribution(this.angle, Ein)
     else:
         adist = openmc.stats.Tabular(np.array([-1., 1.]), np.array([0.5, 0.5]),
                                      'histogram')
 
-    # If the angular distribution is ONLY tabular, then the freegas integrands
+    # For isotropic center-of-mass scattering with a constant cross section,
+    # the kernel has a closed form in which the cosine integral is smooth;
+    # freegas_sab integrates it to near machine precision
+    if freegas_uses_cxs() and _is_isotropic(adist):
+        if order is not None:
+            return freegas_legendre(Ein, awr, kT, Eouts, order,
+                                    _FREEGAS_TOLERANCE)
+        elif len(mus) - 1 <= _FREEGAS_MAX_BINS:
+            return freegas_histogram(Ein, awr, kT, Eouts, mus,
+                                     _FREEGAS_TOLERANCE)
+
+    # Otherwise, use the method of Sanchez, Previti, and Mostacci. If the
+    # angular distribution is ONLY tabular, then the freegas integrands
     # can be written more explicitly, giving much needed speed (4x) in free-gas
     # integration (note the same could be done for target-at-rest two-body, but
     # those integration routines are nearly instantaneous anyways and so the
@@ -301,6 +298,35 @@ def integrate_twobody_cm_freegas(this, Ein, Eouts, order, mus, awr, kT, xs,
         integral = eadist.integrate_cm_histogram(Ein, Eouts, mus)
 
     return integral
+
+
+def _is_isotropic(adist):
+    """Return whether a center-of-mass angular distribution is isotropic.
+
+    Parameters
+    ----------
+    adist : openmc.stats.Univariate
+        Angular distribution at one incoming energy
+
+    Returns
+    -------
+    bool
+        Whether `adist` is uniform on [-1, 1]
+
+    """
+    if isinstance(adist, openmc.stats.Uniform):
+        return adist.a == -1. and adist.b == 1.
+    if isinstance(adist, openmc.stats.Tabular):
+        x = np.asarray(adist.x)
+        p = np.asarray(adist.p)
+        if x[0] != -1. or x[-1] != 1.:
+            return False
+        if adist.interpolation == 'histogram':
+            p = p[:-1]
+        elif adist.interpolation != 'linear-linear':
+            return False
+        return bool(np.all(p == p[0]))
+    return False
 
 
 def integrate_twobody_cm_TAR(this, Ein, Eouts, awr, q_value, order, mus):
@@ -332,8 +358,8 @@ def integrate_twobody_cm_TAR(this, Ein, Eouts, awr, q_value, order, mus):
     """
 
     # Generate the incoming distribution via interpolation
-    if this._angle:
-        adist = interpolate_distribution(this._angle, Ein)
+    if this.angle:
+        adist = interpolate_distribution(this.angle, Ein)
     else:
         adist = openmc.stats.Tabular(np.array([-1., 1.]), np.array([0.5, 0.5]),
                                      'histogram')

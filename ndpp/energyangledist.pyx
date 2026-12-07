@@ -4,7 +4,7 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
-"""Base class for the continuous energy-angle distributions.
+r"""Base class for the continuous energy-angle distributions.
 
 The Kalbach-Mann, correlated, uncorrelated, and N-body phase space kernels all
 derive from :class:`EnergyAngle_Cython`; each provides :meth:`eval`, the
@@ -13,15 +13,15 @@ in. This module provides the integration of center-of-mass (CM) frame data
 over lab-frame outgoing energy groups and cosines, which is common to all of
 them.
 
-For a CM-frame density :math:`f(E', \\mu')`, the lab-frame density is
+For a CM-frame density :math:`f(E', \mu')`, the lab-frame density is
 
 .. math::
 
-    f_L(E, \\mu) = f\\left(E', \\mu'\\right) J, \\quad
-    E' = E \\left(1 + c^2 - 2 c \\mu\\right), \\quad
-    \\mu' = J (\\mu - c), \\quad J = \\left(1 + c^2 - 2 c \\mu\\right)^{-1/2}
+    f_L(E, \mu) = f\left(E', \mu'\right) J, \quad
+    E' = E \left(1 + c^2 - 2 c \mu\right), \quad
+    \mu' = J (\mu - c), \quad J = \left(1 + c^2 - 2 c \mu\right)^{-1/2}
 
-where :math:`c = \\sqrt{E_{in} / E} / (A + 1)` and :math:`J` is the Jacobian
+where :math:`c = \sqrt{E_{in} / E} / (A + 1)` and :math:`J` is the Jacobian
 of the transformation. Only lab cosines that map to CM energies within
 :math:`[E'_{min}, E'_{max}]` contribute.
 
@@ -47,7 +47,7 @@ cdef class EnergyAngle_Cython:
 
     cdef double eval_cm(self, double mu_l, double Eo_l, double c, double J,
                         double Ein):
-        """Evaluate the CM-frame density at the CM point corresponding to a
+        r"""Evaluate the CM-frame density at the CM point corresponding to a
         lab-frame cosine and outgoing energy (without the Jacobian).
 
         Parameters
@@ -57,9 +57,9 @@ cdef class EnergyAngle_Cython:
         Eo_l : double
             Lab-frame outgoing energy in eV
         c : double
-            :math:`\\sqrt{E_{in} / E_{out}} / (A + 1)`
+            :math:`\sqrt{E_{in} / E_{out}} / (A + 1)`
         J : double
-            :math:`(1 + c^2 - 2 c \\mu_l)^{-1/2}`
+            :math:`(1 + c^2 - 2 c \mu_l)^{-1/2}`
         Ein : double
             Incoming energy in eV (unused; kept for derived classes)
 
@@ -71,7 +71,7 @@ cdef class EnergyAngle_Cython:
 
     cdef bint lab_mu_range(self, double Ein, double Eout, double inv_awrp1,
                            double* c, double* mu_lo, double* mu_hi):
-        """Find the lab cosines that map to valid CM outgoing energies.
+        r"""Find the lab cosines that map to valid CM outgoing energies.
 
         Parameters
         ----------
@@ -82,7 +82,7 @@ cdef class EnergyAngle_Cython:
         inv_awrp1 : double
             :math:`1 / (A + 1)`
         c : double*
-            Set to :math:`\\sqrt{E_{in} / E_{out}} / (A + 1)`
+            Set to :math:`\sqrt{E_{in} / E_{out}} / (A + 1)`
         mu_lo, mu_hi : double*
             Set to the lowest and highest contributing lab cosines
 
@@ -105,9 +105,9 @@ cdef class EnergyAngle_Cython:
 
     cdef void lab_legendre_moments(self, double Ein, double Eout,
                                    double inv_awrp1, double[::1] y):
-        """Legendre moments of the lab-frame density at one outgoing energy.
+        r"""Legendre moments of the lab-frame density at one outgoing energy.
 
-        Integrates :math:`P_l(\\mu) f_L(E_{out}, \\mu)` over the contributing
+        Integrates :math:`P_l(\mu) f_L(E_{out}, \mu)` over the contributing
         lab cosines with Gauss-Legendre quadrature.
 
         Parameters

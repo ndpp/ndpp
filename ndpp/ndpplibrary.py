@@ -6,7 +6,6 @@ common processing options, and reads and writes the resulting HDF5 library.
 
 """
 
-from collections.abc import Iterable
 from numbers import Integral, Real
 import os
 
@@ -19,7 +18,6 @@ from openmc.mgxs import EnergyGroups
 import openmc.checkvalue as cv
 from . import NDPP_VERSION, NDPP_FILETYPE
 from .ndpp import Ndpp, _SCATTER_REPRESENTATION, _FREEGAS_METHODS
-from .sparsescatter import *
 
 
 class NdppLibrary(object):
@@ -270,10 +268,10 @@ class NdppLibrary(object):
     @order.setter
     def order(self, order):
         cv.check_type('order', order, Integral)
-        if self.scatter_format is 'legendre':
+        if self.scatter_format == 'legendre':
             cv.check_greater_than('order', order, 0, equality=True)
             cv.check_less_than('order', order, 10, equality=True)
-        elif self.scatter_format is 'histogram':
+        elif self.scatter_format == 'histogram':
             cv.check_greater_than('order', order, 0, equality=False)
         self._order = order
 
@@ -575,5 +573,3 @@ def _open_for_writing(this, path, mode):
         f.attrs['freegas_method'] = np.bytes_(this.freegas_method)
 
     return f
-
-

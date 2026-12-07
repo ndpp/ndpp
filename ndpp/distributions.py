@@ -15,7 +15,6 @@ what NDPP needs on top of them and that OpenMC does not provide:
 
 """
 
-from numbers import Real
 
 import numpy as np
 from scipy.special import erf

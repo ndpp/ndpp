@@ -4,6 +4,20 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
+r"""N-body phase space distributions (ENDF law 6).
+
+The center-of-mass outgoing energy PDF of one of :math:`n` particles is
+
+.. math::
+
+    f(E') = C_n \sqrt{E'} \left(E_{max} - E'\right)^{3n/2 - 4}
+
+isotropic in the center-of-mass frame, where :math:`E_{max}` is the maximum
+center-of-mass energy available to the particle and :math:`C_n` normalizes
+the PDF (see the ENDF-6 manual).
+
+"""
+
 
 cdef class NBody(EnergyAngle_Cython):
     """ Class to contain the data and methods for a Nbody reaction.
@@ -13,7 +27,7 @@ cdef class NBody(EnergyAngle_Cython):
         # Find the Emax, C, and exponent parameters
         Ap = this.total_mass
         self.Emax = (Ap - 1.) / Ap * \
-            (this.atomic_weight_ratio / (this.atomic_weight_ratio + 1.) * \
+            (this.atomic_weight_ratio / (this.atomic_weight_ratio + 1.) *
              Ein + this.q_value)
         # Estar is also ECM in some of the ENDF/NJOY references
         self.Estar = Ein * (1. / (this.atomic_weight_ratio + 1.))
@@ -43,7 +57,8 @@ cdef class NBody(EnergyAngle_Cython):
         cdef double value
         # The minimum mu allowed is that which makes the inner brackets
         # of the lab-frame PDF = 0
-        value = (self.Emax - self.Estar - Eout) / (2. * sqrt(self.Estar * Eout))
+        value = ((self.Emax - self.Estar - Eout) /
+                 (2. * sqrt(self.Estar * Eout)))
         # Make sure we are within range
         if value < -1.:
             value = -1.
@@ -63,7 +78,7 @@ cdef class NBody(EnergyAngle_Cython):
 
     cdef integrand_histogram_lab(self, double Eout, double[::1] mus,
                                  double[::1] integral):
-        cdef double a, b, c, exp_p1, mu_lo, mu_hi, mu_min
+        cdef double a, b, exp_p1, mu_lo, mu_hi, mu_min
         cdef int i
 
         a = self.C * sqrt(Eout)
@@ -95,9 +110,10 @@ cdef class NBody(EnergyAngle_Cython):
         integral = np.zeros((Eouts.shape[0] - 1, order + 1))
         grid = np.empty(integral.shape[1])
 
-        # The astute reader will notice that we dont check against Eo_min in this
+        # The astute reader will notice that we do not check against Eo_min in
         # routine like we would for the correlated and uncorrelated versions.
-        # The reason is because Eout_min is 0 for an NBody, so no reason to check.
+        # The reason is because Eout_min is 0 for an NBody, so there is no
+        # reason to check.
 
         for g in range(Eouts.shape[0] - 1):
             Eout_lo = Eouts[g]
@@ -151,9 +167,11 @@ cdef class NBody(EnergyAngle_Cython):
         integral = np.zeros((Eouts.shape[0] - 1, mus.shape[0] - 1))
         grid = np.empty(integral.shape[1])
 
-        # The astute reader will notice that we dont check against Eo_min in this
-        # routine like we would for integrate_corr_lab and integrate_uncorr_lab.
-        # The reason is because Eo_min is 0 for an NBody, so no reason to check.
+        # The astute reader will notice that we do not check against Eo_min in
+        # this routine like we would for integrate_corr_lab and
+        # integrate_uncorr_lab.
+        # The reason is because Eo_min is 0 for an NBody, so there is no reason
+        # to check.
 
         for g in range(Eouts.shape[0] - 1):
             Eout_lo = Eouts[g]

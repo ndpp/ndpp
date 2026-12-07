@@ -4,35 +4,55 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
+r"""Kalbach-Mann correlated energy-angle distributions (ENDF law 44).
+
+At an incoming energy, the distribution is
+
+.. math::
+
+    f(E', \mu) = f(E') \frac{a}{2 \sinh a}
+    \left[\cosh(a \mu) + r \sinh(a \mu)\right]
+
+where :math:`f(E')` is the outgoing energy PDF, :math:`r` the precompound
+fraction, and :math:`a` the angular slope, both tabulated in outgoing energy.
+Kalbach-Mann data is given in the center-of-mass frame and is integrated by
+the routines of :class:`ndpp.energyangledist.EnergyAngle_Cython`.
+
+"""
+
+from .distributions import interpolation_code
+
 
 cdef class KM(EnergyAngle_Cython):
-    """ Class to contain the data and methods for a Kalbach-Mann distribution;
+    """Kalbach-Mann distribution at a single incoming energy.
+
+    Parameters
+    ----------
+    slope : openmc.data.Tabulated1D
+        Angular slope parameter, :math:`a`, as a function of outgoing energy
+    precompound : openmc.data.Tabulated1D
+        Precompound fraction, :math:`r`, as a function of outgoing energy;
+        it shares the outgoing energy grid of `slope`
+    edist : openmc.stats.Tabular
+        Outgoing energy distribution
+
     """
 
     def __init__(self, slope, precompound, edist):
         # Set our slope, precompound, and edist data
 
-        self.slope_x = slope._x
-        self.slope_y = slope._y
-        self.slope_breakpoints = slope._breakpoints
-        self.slope_interpolation = slope._interpolation
+        self.slope_x = slope.x
+        self.slope_y = slope.y
+        self.slope_breakpoints = slope.breakpoints
+        self.slope_interpolation = slope.interpolation
 
         # The KM slope and precompound have the same x grid, breakpoints, and
         # interpolation rules, so we dont need to store again
-        self.precompound_y = precompound._y
+        self.precompound_y = precompound.y
 
-        self.edist_x = edist._x
-        self.edist_p = edist._p
-        if edist._interpolation == 'histogram':
-            self.edist_interpolation = HISTOGRAM
-        elif edist._interpolation == 'linear-linear':
-            self.edist_interpolation = LINLIN
-        elif edist._interpolation == 'linear-log':
-            self.edist_interpolation = LINLOG
-        elif edist._interpolation == 'log-linear':
-            self.edist_interpolation = LOGLIN
-        elif edist._interpolation == 'log-log':
-            self.edist_interpolation = LOGLOG
+        self.edist_x = edist.x
+        self.edist_p = edist.p
+        self.edist_interpolation = interpolation_code(edist.interpolation)
 
         # Set the Eout min and max attributes
         self.Eout_min = self.edist_x[0]

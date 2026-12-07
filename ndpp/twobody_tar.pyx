@@ -3,6 +3,22 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
+r"""Two-body scattering from a target at rest.
+
+Elastic and discrete-level inelastic scattering determine the outgoing energy
+from the center-of-mass cosine :math:`w`, so only the angular distribution is
+integrated. With :math:`R = A \sqrt{1 + Q (A + 1) / (A E_{in})}`, the lab
+cosine is
+
+.. math::
+
+    \mu = \frac{1 + R w}{\sqrt{1 + R^2 + 2 R w}}
+
+and the integrals over each outgoing group are taken over the range of
+:math:`w` that maps into the group.
+
+"""
+
 import numpy as np
 
 from .distributions import as_angular_tabular, interpolation_code
@@ -64,7 +80,8 @@ cdef class TwoBody_TAR:
     cdef double eval(self, double w, int l):
         return eval_legendre(l, self.to_lab(self.R, w)) * self.adist_eval(w)
 
-    cpdef integrate_cm_legendre(self, double Ein, double[::1] Eouts, int order):
+    cpdef integrate_cm_legendre(self, double Ein, double[::1] Eouts,
+                                int order):
         """This function performs the group-wise integration of a two-body
         kinematic event assuming the target atom is at rest. This function is
         specific to the case of Legendre expansions
@@ -72,7 +89,7 @@ cdef class TwoBody_TAR:
 
         cdef double onep_awr2, Ein_1pR2, inv_2REin, wlo, whi
         cdef int g
-        cdef double dmu, u, value, mu_lo, mu_hi
+        cdef double dmu, u
         cdef int l, p
         cdef np.ndarray[np.double_t, ndim=2] integral
 

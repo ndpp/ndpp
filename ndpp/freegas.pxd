@@ -21,7 +21,8 @@ cdef double _integrand(double Er, double Eout, double Estar, double E0,
 
 
 cdef void calc_Er_integral_cxs(double[::1] mus, double Eout, double Ein,
-                               double beta, double alpha, double awr, double kT,
+                               double beta, double alpha, double awr,
+                               double kT,
                                double half_beta_2, double[::1] adist_x,
                                double[::1] adist_p, int adist_interp,
                                double[::1] xs_x, double[::1] xs_y,

@@ -4,6 +4,17 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
+"""Evaluation of tabulated functions and distributions inside kernels.
+
+These evaluate the data of :class:`openmc.stats.Tabular`,
+:class:`openmc.stats.Discrete`, and :class:`openmc.data.Tabulated1D` from
+typed memoryviews, with the ENDF interpolation laws encoded as the integer
+constants of :mod:`ndpp.cconstants`. Variants with ``_w_search_params``
+also return the interval index (and interpolation law) found, so that other
+functions on the same grid can be evaluated without searching again.
+
+"""
+
 
 cdef double discrete_eval(double[:] this_x, double[:] this_p, size_t end_x,
                           double x):
@@ -134,7 +145,8 @@ cdef double tabulated1d_eval(double[:] this_x, double[:] this_y, size_t end_x,
     return y
 
 
-cdef double tabulated1d_eval_w_search_params(double[:] this_x, double[:] this_y,
+cdef double tabulated1d_eval_w_search_params(double[:] this_x,
+                                             double[:] this_y,
                                              size_t end_x, long[:] breakpoints,
                                              long[:] interpolation, double x,
                                              size_t* idx, int* interp_type):

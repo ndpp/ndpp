@@ -31,7 +31,8 @@ cdef class TwoBody_TAR:
 
     cdef double eval(self, double w, int l)
 
-    cpdef integrate_cm_legendre(self, double Ein, double[::1] Eouts, int order)
+    cpdef integrate_cm_legendre(self, double Ein, double[::1] Eouts,
+                                int order)
 
     cpdef integrate_cm_histogram(self, double Ein, double[::1] Eouts,
                                  double[::1] mus)

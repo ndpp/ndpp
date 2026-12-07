@@ -4,10 +4,20 @@
 #cython: wraparound=False
 #cython: initializedcheck=False
 
+"""Two-body elastic scattering from a target in thermal motion.
+
+This integrates the free-gas kernel for an arbitrary center-of-mass angular
+distribution and, optionally, a varying target cross section, following
+Sanchez, Previti, and Mostacci (Annals of Nuclear Energy 87, 2016). For the
+isotropic, constant cross section case, :mod:`ndpp.freegas_sab` integrates
+the kernel adaptively and is more accurate.
+
+"""
+
 import numpy as np
 import scipy.optimize as sopt
 
-from .distributions import as_angular_tabular
+from .distributions import as_angular_tabular, interpolation_code
 
 
 # The free-gas kernel (FGK) functions asymptotically go to zero as outgoing
@@ -44,22 +54,13 @@ cdef class TwoBody_FGK:
                  double[::1] Eouts):
         adist = as_angular_tabular(adist)
         # Convert the string interpolation keys to integers
-        if adist._interpolation == 'histogram':
-            self.adist_interp = 1
-        elif adist._interpolation == 'linear-linear':
-            self.adist_interp = 2
-        elif adist._interpolation == 'linear-log':
-            self.adist_interp = 3
-        elif adist._interpolation == 'log-linear':
-            self.adist_interp = 4
-        elif adist._interpolation == 'log-log':
-            self.adist_interp = 5
-        self.adist_x = adist._x
-        self.adist_p = adist._p
-        self.xs_x = xs._x
-        self.xs_y = xs._y
-        self.xs_bpts = xs._breakpoints
-        self.xs_interp = xs._interpolation
+        self.adist_interp = interpolation_code(adist.interpolation)
+        self.adist_x = adist.x
+        self.adist_p = adist.p
+        self.xs_x = xs.x
+        self.xs_y = xs.y
+        self.xs_bpts = xs.breakpoints
+        self.xs_interp = xs.interpolation
 
         # Set the constants to be used in our calculation
         self.beta = (awr + 1.) / awr
@@ -70,16 +71,16 @@ cdef class TwoBody_FGK:
 
         # Set the constants to be used in our calculation
         srch_args = (Ein, self.beta, self.alpha, self.awr, self.kT,
-                     self.half_beta_2, adist._x, adist._p, self.adist_interp,
-                     xs._x, xs._y, xs._breakpoints, xs._interpolation)
+                     self.half_beta_2, adist.x, adist.p, self.adist_interp,
+                     xs.x, xs.y, xs.breakpoints, xs.interpolation)
 
         # Find the Eout bounds
         # We will search both backward and forward scattering conditions to see
         # what the most extreme outgoing energies we need to consider are
 
         # Do the following for backward scattering
-        # Now find the maximum value so we can bracket our range and also use it
-        # to find our roots (when function passes tolerance * max)
+        # Now find the maximum value so we can bracket our range and also use
+        # it to find our roots (when function passes tolerance * max)
         # The search is bounded to the physically possible outgoing energies;
         # an unbounded bracket search can step to negative energies, where
         # the kernel is undefined (and the result then depends on the SciPy
@@ -88,7 +89,8 @@ cdef class TwoBody_FGK:
         maximum = sopt.minimize_scalar(find_freegas_integral_max,
                                        bounds=(0., Eout_search_max),
                                        method='bounded',
-                                       args=(_MU_BACK, *srch_args, _FGK_RESULT))
+                                       args=(_MU_BACK, *srch_args,
+                                             _FGK_RESULT))
         cdef double Eout_peak = maximum.x
         cdef double func_peak = -maximum.fun
 
@@ -104,10 +106,10 @@ cdef class TwoBody_FGK:
                               _FGK_ROOT_TOL * func_peak))
 
         # Now we have to repeat for the top end;
-        # Here we dont do mu=1, since the problem is unstable at mu=1, Ein=Eout,
-        # which would give us a peak many orders of magnitude higher than the
-        # surrounding points (so almost any point would pass the tolerance * peak
-        # root check even with pretty low tolerances).
+        # Here we do not do mu=1, since the problem is unstable at mu=1,
+        # Ein=Eout, which would give us a peak many orders of magnitude higher
+        # than the surrounding points (so almost any point would pass the
+        # tolerance * peak root check even with pretty low tolerances).
         # Instead we search at mu=0.9 and linearly interpolate to mu=1.
         maximum = \
             sopt.minimize_scalar(find_freegas_integral_max,
@@ -148,7 +150,7 @@ cdef class TwoBody_FGK:
         grid = np.empty(integral.shape[1])
 
         for g in range(Eouts.shape[0] - 1):
-            # If our group is below the possible outgoing energies, just skip it
+            # Skip groups below the possible outgoing energies
             if Eouts[g + 1] <= self.Eout_min:
                 continue
             # If our group is above the max energy then we are all done
@@ -200,7 +202,7 @@ cdef class TwoBody_FGK:
         """
 
         cdef int g, eo, l, p
-        cdef double Eout_lo, Eout_hi, dE, Eout, dmu, value, u
+        cdef double Eout_lo, Eout_hi, dE, Eout, dmu, value
         cdef np.ndarray[np.double_t, ndim=2] integral
         cdef np.ndarray[np.double_t, ndim=1] grid
 
@@ -208,7 +210,7 @@ cdef class TwoBody_FGK:
         grid = np.empty(integral.shape[1])
 
         for g in range(Eouts.shape[0] - 1):
-            # If our group is below the possible outgoing energies, just skip it
+            # Skip groups below the possible outgoing energies
             if Eouts[g + 1] <= self.Eout_min:
                 continue
             # If our group is above the max energy then we are all done
@@ -257,10 +259,23 @@ cdef class TwoBody_FGK:
         return integral
 
 
+# Whether the constant cross section approximation is in use
+cdef bint _USE_CXS = True
+
+
 def set_freegas_method(bint use_cxs):
-    # This method sets the free-gas function to use, depending on if using the
-    # constant x/s approximation or incorporating thermal motion
-    global _FREEGAS_FUNCTION
+    """Set the free-gas kernel used by :class:`TwoBody_FGK`.
+
+    Parameters
+    ----------
+    use_cxs : bool
+        Whether to use the constant cross section approximation ('cxs'), as
+        opposed to the variation of the cross section with the relative
+        energy ('doppler')
+
+    """
+    global _FREEGAS_FUNCTION, _USE_CXS
+    _USE_CXS = use_cxs
     if use_cxs:
         _FREEGAS_FUNCTION = calc_Er_integral_cxs
     else:
@@ -268,7 +283,8 @@ def set_freegas_method(bint use_cxs):
 
 
 cpdef find_freegas_integral_max(double Eout, double[::1] mu, double Ein,
-                                double beta, double alpha, double awr, double kT,
+                                double beta, double alpha, double awr,
+                                double kT,
                                 double half_beta_2, double[::1] adist_x,
                                 double[::1] adist_p, int adist_interp,
                                 double[::1] xs_x, double[::1] xs_y,
@@ -285,7 +301,8 @@ cpdef find_freegas_integral_max(double Eout, double[::1] mu, double Ein,
 
 
 cpdef find_freegas_integral_root(double Eout, double[::1] mu, double Ein,
-                                 double beta, double alpha, double awr, double kT,
+                                 double beta, double alpha, double awr,
+                                 double kT,
                                  double half_beta_2, double[::1] adist_x,
                                  double[::1] adist_p, int adist_interp,
                                  double[::1] xs_x, double[::1] xs_y,
@@ -298,3 +315,15 @@ cpdef find_freegas_integral_root(double Eout, double[::1] mu, double Ein,
                       adist_x, adist_p, adist_interp, xs_x, xs_y, xs_bpts,
                       xs_interp, result)
     return result[0] - value
+
+
+def freegas_uses_cxs():
+    """Return whether the constant cross section free-gas kernel is in use.
+
+    Returns
+    -------
+    bool
+        The value last passed to :func:`set_freegas_method`
+
+    """
+    return _USE_CXS

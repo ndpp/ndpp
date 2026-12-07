@@ -24,10 +24,11 @@ cdef double tabular_eval_w_search_params(double[:] this_x, double[:] this_p,
 
 
 cdef double tabulated1d_eval(double[:] this_x, double[:] this_y, size_t end_x,
-                                    long[:] breakpoints, long[:] interpolation,
-                                    double x)
+                             long[:] breakpoints, long[:] interpolation,
+                             double x)
 
-cdef double tabulated1d_eval_w_search_params(double[:] this_x, double[:] this_y,
+cdef double tabulated1d_eval_w_search_params(double[:] this_x,
+                                             double[:] this_y,
                                              size_t end_x, long[:] breakpoints,
                                              long[:] interpolation, double x,
                                              size_t* idx, int* interp_type)

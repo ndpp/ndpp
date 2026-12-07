@@ -89,7 +89,8 @@ def test_energy_distribution_normalized(edist):
                  limit=400)[0]
     assert total == pytest.approx(1., rel=1e-6)
     tab = dist.tabulate_energy_distribution(edist, Ein)
-    assert dist.integrate(tab, tab.x[0], tab.x[-1]) == pytest.approx(1., rel=1e-3)
+    assert dist.integrate(
+        tab, tab.x[0], tab.x[-1]) == pytest.approx(1., rel=1e-3)
     E = np.geomspace(1e3, 0.9 * hi, 7)
     assert dist.pdf(tab, E) == pytest.approx(
         dist.energy_pdf(edist, E, Ein), rel=1e-3)

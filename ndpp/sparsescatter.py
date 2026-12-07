@@ -54,7 +54,7 @@ def _generic_addsub(self, other, operator):
         else:
             result = SparseScatter()
             if self.gout_min == other.gout_min and \
-                self.gout_max == other.gout_max:
+                    self.gout_max == other.gout_max:
 
                 # Then the data just needs to be combined
                 result.gout_min = self.gout_min
@@ -126,7 +126,7 @@ def _generic_muldiv(self, other, op):
                 return result
         else:
             if self.gout_min == other.gout_min and \
-                self.gout_max == other.gout_max:
+                    self.gout_max == other.gout_max:
 
                 # Then the data just needs to be combined
                 result = SparseScatter()
@@ -139,7 +139,7 @@ def _generic_muldiv(self, other, op):
                 # lets just handle the remaining case by converting to ndarrays
                 # and reconverting back to sparse data
                 result = SparseScatter(op(self.toarray(),
-                                                other.toarray()))
+                                          other.toarray()))
             return result
 
     else:

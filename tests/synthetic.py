@@ -12,9 +12,11 @@ import openmc.mgxs
 import openmc.stats
 from openmc.data import K_BOLTZMANN
 
+
 def Tab(x, p, interp='linear-linear'):
     """openmc.stats.Tabular that also carries the CDF the 2018 writer needs"""
-    x = np.array(x, float); p = np.array(p, float)
+    x = np.array(x, float)
+    p = np.array(p, float)
     t = openmc.stats.Tabular(x, p, interp)
     dx = np.diff(x)
     if interp == 'histogram':
@@ -70,28 +72,42 @@ def make_nuclide(awr=11.9, T=294, fission=False):
     rx.xs[strT] = XS([thr, 1e7, 2e7], [0., 0.4, 0.3])
     p = openmc.data.Product('neutron')
     p.yield_ = T1([1e-5, 2e7], [1.0, 1.0])
-    iso = openmc.data.AngleDistribution([thr, 2e7], [Tab([-1., 1.], [0.5, 0.5], 'histogram')]*2)
-    p.distribution = [openmc.data.UncorrelatedAngleEnergy(iso, openmc.data.LevelInelastic(thr, (awr / (awr + 1))**2))]
+    iso = openmc.data.AngleDistribution(
+        [thr, 2e7], [Tab([-1., 1.], [0.5, 0.5], 'histogram')] * 2)
+    p.distribution = [openmc.data.UncorrelatedAngleEnergy(
+        iso, openmc.data.LevelInelastic(thr, (awr / (awr + 1))**2))]
     rx.products = [p]
     nuc.reactions[51] = rx
     # (n,2n) style with evaporation, lab frame
     rx = openmc.data.Reaction(16)
-    rx.q_value = -4.9e6; rx.center_of_mass = False
+    rx.q_value = -4.9e6
+    rx.center_of_mass = False
     rx.xs[strT] = XS([5.4e6, 2e7], [0., 0.2])
-    p = openmc.data.Product('neutron'); p.yield_ = T1([1e-5, 2e7], [2.0, 2.0])
+    p = openmc.data.Product('neutron')
+    p.yield_ = T1([1e-5, 2e7], [2.0, 2.0])
     theta = T1([1e-5, 2e7], [1e6, 1.5e6])
-    p.distribution = [openmc.data.UncorrelatedAngleEnergy(None, openmc.data.Evaporation(theta, 1.e5))]
+    p.distribution = [
+        openmc.data.UncorrelatedAngleEnergy(
+            None, openmc.data.Evaporation(
+                theta, 1.e5))]
     rx.products = [p]
     nuc.reactions[16] = rx
     if fission:
         rx = openmc.data.Reaction(18)
-        rx.q_value = 1.9e8; rx.center_of_mass = False
+        rx.q_value = 1.9e8
+        rx.center_of_mass = False
         rx.xs[strT] = XS(E, [500., 50., 5., 1.2, 1.5])
-        p = openmc.data.Product('neutron'); p.yield_ = T1([1e-5, 2e7], [2.4, 4.4]); p.emission_mode = 'prompt'
-        p.distribution = [openmc.data.UncorrelatedAngleEnergy(None, openmc.data.WattEnergy(T1([1e-5, 2e7], [0.988e6, 1.0e6]), T1([1e-5, 2e7], [2.249e-6, 2.3e-6]), -2e7))]
+        p = openmc.data.Product('neutron')
+        p.yield_ = T1([1e-5, 2e7], [2.4, 4.4])
+        p.emission_mode = 'prompt'
+        watt = openmc.data.WattEnergy(T1([1e-5, 2e7], [0.988e6, 1.0e6]),
+                                      T1([1e-5, 2e7], [2.249e-6, 2.3e-6]),
+                                      -2e7)
+        p.distribution = [openmc.data.UncorrelatedAngleEnergy(None, watt)]
         rx.products = [p]
         nuc.reactions[18] = rx
     return nuc
+
 
 GROUPS = np.array([0., 0.625, 1e3, 1e5, 1e6, 2e7])
 
@@ -115,11 +131,13 @@ def save_results(n, path):
     with h5py.File(path, 'w') as f:
         for T in n.elastic:
             f[f'elastic/{T}/energy'] = np.asarray(n.elastic_energy[T])
-            f[f'elastic/{T}/data'] = np.array([m.toarray() for m in n.elastic[T]])
+            f[f'elastic/{T}/data'] = np.array([m.toarray()
+                                              for m in n.elastic[T]])
         if n.inelastic is not None:
             f['inelastic/energy'] = np.asarray(n.inelastic_energy)
             f['inelastic/data'] = np.array([m.toarray() for m in n.inelastic])
-            f['nu_inelastic/data'] = np.array([m.toarray() for m in n.nu_inelastic])
+            f['nu_inelastic/data'] = np.array([m.toarray()
+                                              for m in n.nu_inelastic])
         for T in n.chi:
             f[f'chi/{T}/energy'] = np.asarray(n.chi_energy[T])
             f[f'chi/{T}/data'] = np.array([m.toarray() for m in n.chi[T]])
@@ -152,38 +170,54 @@ def make_continuum(awr=55.45):
     rx = openmc.data.Reaction(91)
     rx.q_value = -9.0e5
     rx.xs[strT] = XS([1e6, 2e7], [0., 0.5])
-    p = openmc.data.Product('neutron'); p.yield_ = T1([1e-5, 2e7], [1., 1.])
+    p = openmc.data.Product('neutron')
+    p.yield_ = T1([1e-5, 2e7], [1., 1.])
     eout = [Tab([0., 2e5, 1e6], [2e-6, 1e-6, 0.]),
             Tab([0., 1e6, 1.9e7], [1e-7, 6e-8, 0.])]
     for t in eout:
         t.p[:] /= np.sum(0.5 * (t.p[:-1] + t.p[1:]) * np.diff(t.x))
-        t.c = np.concatenate(([0.], np.cumsum(0.5 * (t.p[:-1] + t.p[1:]) * np.diff(t.x))))
+        t.c = np.concatenate(
+            ([0.], np.cumsum(0.5 * (t.p[:-1] + t.p[1:]) * np.diff(t.x))))
     precomp = [T1(e.x, np.linspace(0.1, 0.3, len(e.x))) for e in eout]
     slope = [T1(e.x, np.linspace(1.0, 2.0, len(e.x))) for e in eout]
-    p.distribution = [openmc.data.KalbachMann(np.array([2]), np.array([2]), Ein, eout, precomp, slope)]
+    p.distribution = [
+        openmc.data.KalbachMann(
+            np.array(
+                [2]), np.array(
+                [2]), Ein, eout, precomp, slope)]
     rx.products = [p]
     nuc.reactions[91] = rx
     # Correlated (n,2n), lab frame
     rx = openmc.data.Reaction(16)
-    rx.q_value = -1.1e7; rx.center_of_mass = False
+    rx.q_value = -1.1e7
+    rx.center_of_mass = False
     rx.xs[strT] = XS([1.12e7, 2e7], [0., 0.4])
-    p = openmc.data.Product('neutron'); p.yield_ = T1([1e-5, 2e7], [2., 2.])
+    p = openmc.data.Product('neutron')
+    p.yield_ = T1([1e-5, 2e7], [2., 2.])
     E16 = np.array([1.12e7, 2e7])
     eout16 = [Tab([0., 1e5, 2e5], [5e-6, 5e-6, 0.]),
               Tab([0., 1e6, 8e6], [2e-7, 1e-7, 0.])]
     for t in eout16:
         t.p[:] /= np.sum(0.5 * (t.p[:-1] + t.p[1:]) * np.diff(t.x))
-        t.c = np.concatenate(([0.], np.cumsum(0.5 * (t.p[:-1] + t.p[1:]) * np.diff(t.x))))
-    mu16 = [[Tab([-1., 1.], [0.5, 0.5]), Tab([-1., 1.], [0.4, 0.6]), Tab([-1., 1.], [0.3, 0.7])],
-            [Tab([-1., 1.], [0.45, 0.55]), Tab([-1., 1.], [0.3, 0.7]), Tab([-1., 1.], [0.2, 0.8])]]
-    p.distribution = [openmc.data.CorrelatedAngleEnergy(np.array([2]), np.array([2]), E16, eout16, mu16)]
+        t.c = np.concatenate(
+            ([0.], np.cumsum(0.5 * (t.p[:-1] + t.p[1:]) * np.diff(t.x))))
+    mu16 = [[Tab([-1., 1.], [0.5, 0.5]), Tab([-1., 1.], [0.4, 0.6]),
+             Tab([-1., 1.], [0.3, 0.7])],
+            [Tab([-1., 1.], [0.45, 0.55]), Tab([-1., 1.], [0.3, 0.7]),
+             Tab([-1., 1.], [0.2, 0.8])]]
+    p.distribution = [
+        openmc.data.CorrelatedAngleEnergy(
+            np.array(
+                [2]), np.array(
+                [2]), E16, eout16, mu16)]
     rx.products = [p]
     nuc.reactions[16] = rx
     # N-body phase space, CM frame
     rx = openmc.data.Reaction(22)
     rx.q_value = -7.0e6
     rx.xs[strT] = XS([7.2e6, 2e7], [0., 0.05])
-    p = openmc.data.Product('neutron'); p.yield_ = T1([1e-5, 2e7], [1., 1.])
+    p = openmc.data.Product('neutron')
+    p.yield_ = T1([1e-5, 2e7], [1., 1.])
     p.distribution = [openmc.data.NBodyPhaseSpace(4.0, 3, awr, -7.0e6)]
     rx.products = [p]
     nuc.reactions[22] = rx
@@ -217,15 +251,18 @@ def make_thermal(coherent=True, T=294):
         el_mu = np.array([np.linspace(-0.8, 0.95, 6) for _ in el_E])
     if hasattr(openmc.data, 'ThermalScatteringReaction'):
         tsl = openmc.data.ThermalScattering('c_Synth', awr, 4.0, [kT])
-        inel = openmc.data.IncoherentInelasticAEDiscrete(e_out, mu_out, skewed=True)
-        tsl.inelastic = openmc.data.ThermalScatteringReaction({strT: inel_xs}, {strT: inel})
+        inel = openmc.data.IncoherentInelasticAEDiscrete(
+            e_out, mu_out, skewed=True)
+        tsl.inelastic = openmc.data.ThermalScatteringReaction(
+            {strT: inel_xs}, {strT: inel})
         if coherent:
             xs = openmc.data.CoherentElastic(edges, factors)
             dist = openmc.data.CoherentElasticAE(xs)
         else:
             xs = el_xs
             dist = openmc.data.IncoherentElasticAEDiscrete(el_mu)
-        tsl.elastic = openmc.data.ThermalScatteringReaction({strT: xs}, {strT: dist})
+        tsl.elastic = openmc.data.ThermalScatteringReaction({strT: xs}, {
+                                                            strT: dist})
     else:
         tsl = openmc.data.ThermalScattering('c_Synth', awr, [kT])
         tsl.secondary_mode = 'skewed'
