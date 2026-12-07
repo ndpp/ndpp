@@ -16,7 +16,7 @@ parallel with :class:`multiprocessing.Pool`.
 """
 
 from collections.abc import MutableMapping
-from multiprocessing import Pool
+import multiprocessing
 from numbers import Integral, Real
 from functools import reduce
 
@@ -60,6 +60,32 @@ _LOW_ENERGY = 1.e-5
 
 # Number of Lagrange interpolation points for kernel quadrature integration
 _K_LAGRANGE = 20
+
+
+def _pool(processes):
+    """Return a process pool that forks its workers where possible.
+
+    Since Python 3.14 the default start method on Linux is 'forkserver',
+    whose workers re-import their modules. Forking instead lets the workers
+    share the parent's state: callers need no ``if __name__ == '__main__'``
+    guard, and changes made at run time (such as the fixed incoming energy
+    grid of the regression tests) apply in the workers too. Platforms without
+    'fork' (Windows) use their default method.
+
+    Parameters
+    ----------
+    processes : int
+        Number of worker processes
+
+    Returns
+    -------
+    multiprocessing.pool.Pool
+        The pool
+
+    """
+    if 'fork' in multiprocessing.get_all_start_methods():
+        return multiprocessing.get_context('fork').Pool(processes)
+    return multiprocessing.Pool(processes)
 
 
 class Ndpp(object):
@@ -673,7 +699,7 @@ class Ndpp(object):
             for e, in_data in enumerate(inputs):
                 grid[e], results[e] = linearizer_wrapper(in_data)
         else:
-            p = Pool(self.num_threads)
+            p = _pool(self.num_threads)
             output = p.map(linearizer_wrapper, inputs)
             p.close()
             # output contains a 2-tuple for every parallelized bin;
@@ -818,7 +844,7 @@ class Ndpp(object):
             for e, in_data in enumerate(inputs):
                 grid[e], results[e] = linearizer_wrapper(in_data)
         else:
-            p = Pool(self.num_threads)
+            p = _pool(self.num_threads)
             output = p.map(linearizer_wrapper, inputs)
             p.close()
             # output contains a 2-tuple for every parallelized bin;
@@ -971,7 +997,7 @@ class Ndpp(object):
                     for e, in_data in enumerate(inputs):
                         grid[e], results[e] = linearizer_wrapper(in_data)
                 else:
-                    p = Pool(self.num_threads)
+                    p = _pool(self.num_threads)
                     output = p.map(linearizer_wrapper, inputs)
                     p.close()
                     # output contains a 2-tuple for every parallelized bin;
@@ -1206,7 +1232,7 @@ class Ndpp(object):
                 for e, in_data in enumerate(inputs):
                     grid[e], results[e] = linearizer_wrapper(in_data)
             else:
-                p = Pool(self.num_threads)
+                p = _pool(self.num_threads)
                 output = p.map(linearizer_wrapper, inputs)
                 p.close()
                 # output contains a 2-tuple for every parallelized bin;
