@@ -1,0 +1,90 @@
+diff -ruN a/openmc/ndpp/evaluators.py b/openmc/ndpp/evaluators.py
+--- a/openmc/ndpp/evaluators.py	2026-12-07 14:46:47.246858200 +0000
++++ b/openmc/ndpp/evaluators.py	2026-12-07 14:46:47.290906489 +0000
+@@ -116,7 +116,7 @@
+ 
+     # For elastic scattering the incoming energy is the same as the outgoing
+     # energy, so use the incoming energy to find the outgoing energy group
+-    g = np.searchsorted(group_edges, Ein) - 1
++    g = max(np.searchsorted(group_edges, Ein) - 1, 0)  # FIX: clamp
+ 
+     # Now compute the integral
+     if coherent:
+@@ -128,7 +128,7 @@
+             mu_i = 1. - 2. * xs.bragg_edges[i] / Ein
+             if mu_i >= -1.:
+                 mu_is.append(mu_i)
+-                b_i_over_E.append(xs.factors[i] / Ein)
++                b_i_over_E.append((xs.factors[i] - (xs.factors[i - 1] if i > 0 else 0.)) / Ein)  # FIX: factors are cumulative
+ 
+         if scatter_format == 'legendre':
+             for l in range(num_angle):
+@@ -180,7 +180,7 @@
+         Eout = (1. - f) * Eout_data[j, eo] + \
+             f * Eout_data[j + 1, eo]
+         if Eout < group_edges[0] or Eout >= group_edges[-1]:
+-            return result
++            continue  # FIX: was return
+ 
+         g = np.digitize(Eout, group_edges) - 1
+ 
+@@ -208,6 +208,8 @@
+     # Initialize the storage
+     results = np.zeros((this.num_groups, this.num_angle))
+ 
++    if Ein < xs_func.x[0]:  # FIX: skip below threshold
++        return results
+     for d, distrib in enumerate(product.distribution):
+         if len(product.applicability) > 1:
+             applicability = product.applicability[d](Ein)
+@@ -260,7 +262,7 @@
+             norm_factor = np.sum(unnorm_result)
+ 
+             if norm_factor > 0.:
+-                results[:, index] = applicability * unnorm_result / norm_factor
++                results[:, index] += applicability * unnorm_result / norm_factor  # FIX
+ 
+             results[:, index] *= product.yield_(Ein)
+     results[:, 0] = np.sum(results[:, 1:], axis=1)
+diff -ruN a/openmc/ndpp/interpolators.py b/openmc/ndpp/interpolators.py
+--- a/openmc/ndpp/interpolators.py	2026-12-07 14:46:47.247070605 +0000
++++ b/openmc/ndpp/interpolators.py	2026-12-07 14:46:47.290937474 +0000
+@@ -76,7 +76,7 @@
+     domain_high = this._energy_out[i + 1].get_domain(Ein)
+     domain_interp = edist.get_domain(Ein)
+     dE_low = domain_low[1] - domain_low[0]
+-    dE_high = domain_high[1] - domain_low[0]
++    dE_high = domain_high[1] - domain_high[0]  # FIX
+     dE_interp = domain_interp[1] - domain_interp[0]
+ 
+     adists = []
+@@ -267,7 +267,7 @@
+     # If histogram interpolation, we will just be using the i-th bin
+     if histogram_interp:
+         # Then just take our current point, but convert to a Cythonized object
+-        if isinstance(this._energy_out[i], openmc.stats.Discrete):
++        if True:  # FIX: previously fell through and returned None
+             return this._energy_out[i]
+         elif isinstance(this, openmc.stats.Uniform):
+             return this._energy_out[i]
+@@ -292,7 +292,7 @@
+ 
+     new = interpolate_function(this._pdf[i], this._pdf[i + 1], Ein,
+                                this._energy[i], this._energy[i + 1],
+-                               interp_type='unit_base')
++                               interp_type='unit-base')  # FIX
+ 
+     return new
+ 
+diff -ruN a/openmc/ndpp/ndpp.py b/openmc/ndpp/ndpp.py
+--- a/openmc/ndpp/ndpp.py	2026-12-07 14:46:47.247187393 +0000
++++ b/openmc/ndpp/ndpp.py	2026-12-07 14:46:47.290955315 +0000
+@@ -558,7 +558,7 @@
+         # Analyze the elastic grid first, if available
+         if lib.elastic_xs:
+             if isinstance(lib.elastic_xs[strT], openmc.data.CoherentElastic):
+-                elastic_Ein = lib.elastic_xs[strT].bragg_edges
++                elastic_Ein = np.append(lib.elastic_xs[strT].bragg_edges, lib.inelastic_xs[strT].x[-1])  # FIX: valid to table Emax
+                 coherent = True
+                 mu_out = None
+             else:

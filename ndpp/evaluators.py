@@ -1,3 +1,13 @@
+"""Evaluation of NDPP quantities at a single incoming energy.
+
+The functions here compute, for one incoming energy, the group-to-group
+scattering moments (or histogram bins) and fission spectra that NDPP
+tabulates. :func:`linearizer_wrapper` builds the incoming energy grid on which
+these results are tabulated, adding points until linear interpolation between
+them meets a requested tolerance.
+
+"""
+
 import numpy as np
 import scipy.special as ss
 
@@ -13,19 +23,64 @@ _DE_REL_THRESH = 1.E-5
 
 
 def linearizer_wrapper(linearizer_args):
-    # multiprocessing.Pool requires a single argument to be passed for python2
-    # compatibility; so this method acts as the interface between
-    # multiprocessing.Pool and _linearizer
+    """Build an adaptive incoming energy grid for one energy interval.
+
+    :meth:`multiprocessing.Pool.map` passes a single argument, so this
+    unpacks the argument tuple for :func:`_linearizer`.
+
+    Parameters
+    ----------
+    linearizer_args : tuple
+        Arguments of :func:`_linearizer`, in order
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Incoming energies in eV
+    numpy.ndarray of ndpp.sparsescatter.SparseScatter
+        Results at each incoming energy
+
+    """
     return _linearizer(*linearizer_args)
 
 
 def _linearizer(Ein_grid, func, args, tolerance, min_rel_threshold,
                 scatter_format):
-    # This method constructs the Ein and results grid with the incoming grid
-    # set so that the tolerance is achieved when interpolating between values
-    # This method is based on the openmc.data.linearize method, but modified to
-    # accept arguments to the function and to also work on a numpy.ndarray
-    # result from the function.
+    """Tabulate func on an incoming energy grid refined until linear
+    interpolation between points is accurate to the tolerance.
+
+    This follows :func:`openmc.data.linearize`, but passes extra arguments to
+    the function and works on array-valued results: an interval is bisected
+    while any element of the result at its midpoint differs from the
+    linearly interpolated value by more than the relative tolerance. For the
+    Legendre representation the error in every moment of an outgoing group is
+    measured relative to that group's P0 moment.
+
+    Parameters
+    ----------
+    Ein_grid : numpy.ndarray of float
+        Initial incoming energies in eV; every point is kept
+    func : callable
+        Function of the incoming energy followed by `args` that returns a
+        numpy.ndarray of results
+    args : tuple
+        Additional arguments to func
+    tolerance : float
+        Maximum relative interpolation error
+    min_rel_threshold : float
+        Results smaller than this fraction of the largest result are treated
+        as zero (see :class:`ndpp.sparsescatter.SparseScatter`)
+    scatter_format : {'legendre', 'histogram'}
+        Representation of the angular dependence of the results
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Incoming energies in eV
+    numpy.ndarray of ndpp.sparsescatter.SparseScatter
+        Results at each incoming energy
+
+    """
 
     # Initialize output arrays
     Ein_output = []
@@ -74,11 +129,21 @@ def _linearizer(Ein_grid, func, args, tolerance, min_rel_threshold,
                 results_interp = results_low + (results_high - results_low) / \
                     (Ein_high - Ein_low) * (Ein_mid - Ein_low)
 
-                error = results_interp - results_mid
+                # Measure the interpolation error relative to a meaningful
+                # scale. For Legendre moments that is the P0 moment of the
+                # same outgoing group, since |P_l| <= P0; measuring each moment
+                # against itself would let moments that are zero to within
+                # round-off (e.g., P2 of a linear angular distribution) force
+                # bisection down to the minimum energy spacing.
+                if scatter_format == 'legendre':
+                    scale = np.abs(results_mid[:, :1])
+                else:
+                    scale = np.abs(results_mid)
                 # Avoid division by 0 errors since they are fully expected
                 # with our sparse results
                 with np.errstate(divide='ignore', invalid='ignore'):
-                    error = np.abs(np.nan_to_num(error / results_mid))
+                    error = np.abs(np.nan_to_num(
+                        (results_interp - results_mid) / scale))
 
                 if np.any(error > tolerance):
                     Ein_stack.insert(-1, Ein_mid)
@@ -124,7 +189,20 @@ def sab_elastic_parts(xs, distribution):
 
 def sab_elastic_energies(xs):
     """Return the incoming energies at which an elastic component is
-    tabulated, or None for an analytic component."""
+    tabulated.
+
+    Parameters
+    ----------
+    xs : openmc.data.Function1D
+        Cross section of one elastic component
+
+    Returns
+    -------
+    numpy.ndarray of float or None
+        Bragg edges or tabulated energies in eV; None for an analytic
+        component
+
+    """
     if isinstance(xs, openmc.data.CoherentElastic):
         return xs.bragg_edges
     elif isinstance(xs, openmc.data.Tabulated1D):
@@ -133,6 +211,29 @@ def sab_elastic_energies(xs):
 
 
 def do_sab(Ein, elastic_args, inelastic_args, inelastic_distribution):
+    """Compute the thermal scattering (S(a,b)) moments at one incoming energy.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    elastic_args : tuple
+        Arguments of :func:`_do_sab_elastic` after the incoming energy, or an
+        empty tuple if the table has no elastic data
+    inelastic_args : tuple
+        Arguments of :func:`ndpp.integrators.integrate` (for a continuous
+        distribution) or of :func:`_do_sab_inelastic` (for discrete data)
+        after the incoming energy; the last entry is the cross section
+    inelastic_distribution : bool
+        Whether the inelastic data is a continuous distribution
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Cross section-weighted moments indexed by [outgoing group, order or
+        angular bin]
+
+    """
     if inelastic_distribution:
         # The distribution integral is per unit cross section, so weight it
         # by the inelastic cross section to combine it with elastic
@@ -149,6 +250,37 @@ def do_sab(Ein, elastic_args, inelastic_args, inelastic_distribution):
 
 def _do_sab_elastic(Ein, num_groups, num_angle, scatter_format, group_edges,
                     parts, mu_bins, energy_max):
+    """Compute thermal elastic scattering moments at one incoming energy.
+
+    Elastic scattering does not change the neutron energy, so all of the
+    result is in the group containing the incoming energy.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    num_groups : int
+        Number of energy groups
+    num_angle : int
+        Number of Legendre moments or angular bins
+    scatter_format : {'legendre', 'histogram'}
+        Representation of the angular dependence
+    group_edges : numpy.ndarray of float
+        Energy group boundaries in eV
+    parts : list of 2-tuple
+        (cross section, distribution) pairs from :func:`sab_elastic_parts`
+    mu_bins : numpy.ndarray of float or None
+        Cosine bin boundaries for the histogram representation
+    energy_max : float
+        Maximum energy of the thermal scattering table in eV
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Cross section-weighted moments indexed by [outgoing group, order or
+        angular bin]
+
+    """
     result = np.zeros((num_groups, num_angle))
 
     # Thermal scattering data only applies up to the table's maximum energy
@@ -183,8 +315,31 @@ def _do_sab_elastic(Ein, num_groups, num_angle, scatter_format, group_edges,
 
 
 def _coherent_elastic(Ein, xs, num_angle, scatter_format, mu_bins):
-    """Moments of coherent elastic scattering: discrete cosines
-    mu_i = 1 - 2 E_i / E with weights s_i / E for each Bragg edge E_i < E."""
+    r"""Moments of coherent elastic scattering at one incoming energy.
+
+    Each Bragg edge :math:`E_i < E` scatters into the cosine
+    :math:`\mu_i = 1 - 2 E_i / E` with weight :math:`s_i / E`, where
+    :math:`s_i` is its structure factor.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    xs : openmc.data.Function1D
+        Cross section of this elastic component
+    num_angle : int
+        Number of Legendre moments or angular bins
+    scatter_format : {'legendre', 'histogram'}
+        Representation of the angular dependence
+    mu_bins : numpy.ndarray of float or None
+        Cosine bin boundaries for the histogram representation
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Cross section-weighted moments or bin values
+
+    """
     result = np.zeros(num_angle)
     edges = np.asarray(xs.bragg_edges)
     factors = np.asarray(xs.factors)
@@ -208,8 +363,30 @@ def _coherent_elastic(Ein, xs, num_angle, scatter_format, mu_bins):
 
 def _incoherent_elastic_discrete(Ein, xs, mu_out, num_angle, scatter_format,
                                  mu_bins):
-    """Moments of incoherent elastic scattering represented by equiprobable
-    discrete cosines tabulated versus incoming energy."""
+    """Moments of incoherent elastic scattering at one incoming energy, from
+    equiprobable discrete cosines tabulated versus incoming energy.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    xs : openmc.data.Function1D
+        Cross section of this elastic component
+    mu_out : numpy.ndarray of float
+        Discrete cosines indexed by [incoming energy, cosine]
+    num_angle : int
+        Number of Legendre moments or angular bins
+    scatter_format : {'legendre', 'histogram'}
+        Representation of the angular dependence
+    mu_bins : numpy.ndarray of float or None
+        Cosine bin boundaries for the histogram representation
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Cross section-weighted moments or bin values
+
+    """
     result = np.zeros(num_angle)
     xs_Ein = xs.x
     if Ein < xs_Ein[0] or Ein > xs_Ein[-1]:
@@ -233,8 +410,31 @@ _IE_POINTS, _IE_WEIGHTS = np.polynomial.legendre.leggauss(64)
 
 def _incoherent_elastic(Ein, xs, debye_waller, num_angle, scatter_format,
                         mu_bins):
-    """Moments of analytic incoherent elastic scattering, whose angular PDF is
-    proportional to exp(-2 E W' (1 - mu))."""
+    r"""Moments of incoherent elastic scattering at one incoming energy, from
+    the analytic angular PDF, which is proportional to
+    :math:`\exp(-2 E W' (1 - \mu))`.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    xs : openmc.data.Function1D
+        Cross section of this elastic component
+    debye_waller : float
+        Debye-Waller integral divided by atomic mass, :math:`W'`, in 1/eV
+    num_angle : int
+        Number of Legendre moments or angular bins
+    scatter_format : {'legendre', 'histogram'}
+        Representation of the angular dependence
+    mu_bins : numpy.ndarray of float or None
+        Cosine bin boundaries for the histogram representation
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Cross section-weighted moments or bin values
+
+    """
     result = np.zeros(num_angle)
     a = 2. * Ein * debye_waller
     if a <= 0.:
@@ -260,6 +460,47 @@ def _incoherent_elastic(Ein, xs, debye_waller, num_angle, scatter_format,
 
 def _do_sab_inelastic(Ein, num_groups, num_angle, scatter_format, group_edges,
                       Eout_data, mu_data, mu_bins, wgt, xs):
+    """Compute thermal inelastic scattering moments at one incoming energy
+    from discrete outgoing energies and cosines.
+
+    The discrete outgoing energies and cosines are linearly interpolated
+    between the tabulated incoming energies, and each contributes its weight
+    to the group of its outgoing energy.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    num_groups : int
+        Number of energy groups
+    num_angle : int
+        Number of Legendre moments or angular bins
+    scatter_format : {'legendre', 'histogram'}
+        Representation of the angular dependence
+    group_edges : numpy.ndarray of float
+        Energy group boundaries in eV
+    Eout_data : numpy.ndarray of float
+        Discrete outgoing energies in eV indexed by [incoming energy,
+        outgoing energy]
+    mu_data : numpy.ndarray of float
+        Discrete cosines indexed by [incoming energy, outgoing energy,
+        cosine]
+    mu_bins : numpy.ndarray of float or None
+        Cosine bin boundaries for the histogram representation
+    wgt : numpy.ndarray of float
+        Weight of each discrete outgoing energy, already divided by the
+        number of cosines
+    xs : openmc.data.Tabulated1D
+        Inelastic cross section, tabulated on the same incoming energies as
+        the discrete data
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Cross section-weighted moments indexed by [outgoing group, order or
+        angular bin]
+
+    """
     result = np.zeros((num_groups, num_angle))
 
     if Ein < xs._x[0] or Ein > xs._x[-1]:
@@ -304,6 +545,46 @@ def _do_sab_inelastic(Ein, num_groups, num_angle, scatter_format, group_edges,
 
 def do_by_rxn(Ein, awr, rxn, product, this, kT, mu_bins, xs_func,
               freegas_cutoff, mus_grid=None, wgts=None):
+    """Compute the scattering moments of one reaction product at one incoming
+    energy.
+
+    Each of the product's distributions is integrated, normalized, and
+    weighted by its applicability; the sum is then multiplied by the
+    product yield and the reaction cross section.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    awr : float
+        Atomic weight ratio of the target
+    rxn : openmc.data.Reaction
+        Reaction producing the neutron
+    product : openmc.data.Product
+        Outgoing neutron
+    this : ndpp.Ndpp
+        Pre-processor, which provides the group structure and representation
+    kT : float
+        Target temperature in eV
+    mu_bins : numpy.ndarray of float or None
+        Cosine bin boundaries for the histogram representation
+    xs_func : openmc.data.Tabulated1D
+        Reaction cross section
+    freegas_cutoff : float
+        Incoming energy in eV below which the free-gas kernel is used for
+        elastic scattering
+    mus_grid : numpy.ndarray of float, optional
+        Cosines of the Legendre quadrature (see
+        :func:`ndpp.ndpp.initialize_quadrature`)
+    wgts : numpy.ndarray of float, optional
+        Weights of the Legendre quadrature
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Moments indexed by [outgoing group, order or angular bin]
+
+    """
     # Initialize the storage
     results = np.zeros((this.num_groups, this.num_angle))
 
@@ -335,6 +616,32 @@ def do_by_rxn(Ein, awr, rxn, product, this, kT, mu_bins, xs_func,
 
 
 def do_chi(Ein, awr, rxn, this, kT, xs_func, n_delayed):
+    """Compute the group-wise fission neutron spectra at one incoming energy.
+
+    Parameters
+    ----------
+    Ein : float
+        Incoming energy in eV
+    awr : float
+        Atomic weight ratio of the target
+    rxn : openmc.data.Reaction
+        Fission reaction
+    this : ndpp.Ndpp
+        Pre-processor, which provides the group structure
+    kT : float
+        Target temperature in eV
+    xs_func : openmc.data.Tabulated1D
+        Fission cross section
+    n_delayed : int
+        Number of delayed neutron precursor groups
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Yield-weighted spectra indexed by [outgoing group, spectrum], where
+        the spectra are ordered total, prompt, then each delayed group
+
+    """
     # Initialize the storage; to use the sparse matrix representation, it is
     # better if the first dimension contains outgoing groups and the 2nd dim
     # includes the total ([0]), prompt([1]) or delayed ([2:]) data.

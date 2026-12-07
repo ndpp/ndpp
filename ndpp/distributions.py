@@ -260,20 +260,22 @@ def energy_pdf(edist, Eout, Ein):
 
 
 def tabulate_energy_distribution(edist, Ein, tolerance=1.e-5):
-    """Linearize an analytic energy distribution at Ein into a normalized
-    openmc.stats.Tabular, using openmc.data.linearize."""
+    """Linearize an analytic energy distribution at Ein into an
+    openmc.stats.Tabular, using openmc.data.linearize.
+
+    The linearization starts from the endpoints of the outgoing energy
+    domain (with a zero lower bound moved to a small positive energy), as the
+    reference pyndpp implementation did.
+
+    """
     lo, hi = energy_domain(edist, Ein)
-    lo = max(lo, _LOW_ENERGY)
+    if lo == 0.:
+        lo = _LOW_ENERGY
     if hi <= lo:
         return openmc.stats.Tabular([lo, lo * (1. + 1.e-8)], [0., 0.])
-    # Seed with log-spaced points so the peak is not missed by bisection
-    x0 = np.geomspace(lo, hi, 20)
-    x, p = openmc.data.linearize(x0,
+    x, p = openmc.data.linearize([lo, hi],
                                  lambda E: float(energy_pdf(edist, E, Ein)),
                                  tolerance=tolerance)
-    area = np.trapezoid(p, x)
-    if area > 0.:
-        p = p / area
     return openmc.stats.Tabular(x, p, 'linear-linear', ignore_negative=True)
 
 

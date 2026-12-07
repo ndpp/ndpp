@@ -80,8 +80,14 @@ cdef class TwoBody_FGK:
         # Do the following for backward scattering
         # Now find the maximum value so we can bracket our range and also use it
         # to find our roots (when function passes tolerance * max)
+        # The search is bounded to the physically possible outgoing energies;
+        # an unbounded bracket search can step to negative energies, where
+        # the kernel is undefined (and the result then depends on the SciPy
+        # version)
+        Eout_search_max = Ein + 12. / self.alpha
         maximum = sopt.minimize_scalar(find_freegas_integral_max,
-                                       bracket=[0., Ein + 12. / self.alpha],
+                                       bounds=(0., Eout_search_max),
+                                       method='bounded',
                                        args=(_MU_BACK, *srch_args, _FGK_RESULT))
         cdef double Eout_peak = maximum.x
         cdef double func_peak = -maximum.fun
@@ -105,7 +111,8 @@ cdef class TwoBody_FGK:
         # Instead we search at mu=0.9 and linearly interpolate to mu=1.
         maximum = \
             sopt.minimize_scalar(find_freegas_integral_max,
-                                 bracket=[0., Ein + 12. / self.alpha],
+                                 bounds=(0., Eout_search_max),
+                                 method='bounded',
                                  args=(_MU_FWD, *srch_args, _FGK_RESULT))
         Eout_peak = maximum.x
         func_peak = -maximum.fun
@@ -268,6 +275,9 @@ cpdef find_freegas_integral_max(double Eout, double[::1] mu, double Ein,
                                 long[::1] xs_bpts, long[::1] xs_interp,
                                 double[::1] result):
     # Function used to find the maximum value of the FGK(Eout) at a given mu
+    if Eout <= 0.:
+        # The kernel is zero (and undefined below zero)
+        return 0.
     _FREEGAS_FUNCTION(mu, Eout, Ein, beta, alpha, awr, kT, half_beta_2,
                       adist_x, adist_p, adist_interp, xs_x, xs_y, xs_bpts,
                       xs_interp, result)
@@ -282,6 +292,8 @@ cpdef find_freegas_integral_root(double Eout, double[::1] mu, double Ein,
                                  long[::1] xs_bpts, long[::1] xs_interp,
                                  double[::1]result, double value):
     # Function used to find the root of the FGK(Eout) at a given mu
+    if Eout <= 0.:
+        return -value
     _FREEGAS_FUNCTION(mu, Eout, Ein, beta, alpha, awr, kT, half_beta_2,
                       adist_x, adist_p, adist_interp, xs_x, xs_y, xs_bpts,
                       xs_interp, result)

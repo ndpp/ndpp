@@ -10,9 +10,10 @@ _POINTS, _WEIGHTS = roots_sh_legendre(_N_QUAD)
 _FMU = np.empty(_N_QUAD)
 _MU = np.empty(_N_QUAD)
 
-# The number of outgoing energy points to use when integrating the free-gas
-# kernel; we are using simpson's 3/8 rule so this needs to be a multiple of 3
-_N_EOUT = 201
+# The number of outgoing energy points to use when integrating over an
+# outgoing energy group with the composite Simpson's 3/8 rule; the number of
+# intervals (_N_EOUT - 1) must be a multiple of 3 for the rule to be exact
+_N_EOUT = 202
 _N_EOUT_DOUBLE = <double> _N_EOUT
 
 # Set our simpson 3/8 rule coefficients

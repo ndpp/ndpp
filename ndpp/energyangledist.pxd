@@ -27,6 +27,19 @@ cdef class EnergyAngle_Cython:
     cdef double eval_cm(self, double mu_l, double Eo_l, double c, double J,
                         double Ein)
 
+    cdef bint lab_mu_range(self, double Ein, double Eout, double inv_awrp1,
+                           double* c, double* mu_lo, double* mu_hi)
+
+    cdef void lab_legendre_moments(self, double Ein, double Eout,
+                                   double inv_awrp1, double[::1] y)
+
+    cdef void lab_histogram_bins(self, double Ein, double Eout,
+                                 double inv_awrp1, double[::1] mus,
+                                 double[::1] y)
+
+    cdef bint lab_energy_range(self, double Ein, double awr,
+                               double[::1] Eouts, double* lo, double* hi)
+
     cpdef integrate_cm_legendre(self, double Ein, double[::1] Eouts, double awr,
                                 int order)
 

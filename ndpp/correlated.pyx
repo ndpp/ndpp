@@ -7,6 +7,8 @@
 from openmc.stats import Tabular, Uniform, Discrete
 import numpy as np
 
+from .distributions import interpolation_code
+
 
 cdef class Correlated(EnergyAngle_Cython):
     """ Class to contain the data and methods for a correlated distribution;
@@ -29,6 +31,8 @@ cdef class Correlated(EnergyAngle_Cython):
                                 itemsize=sizeof(double), format="d")
         self.adists_type = cvarray(shape=(num_adists,), itemsize=sizeof(int),
                                    format="i")
+        self.adists_interp = cvarray(shape=(num_adists,),
+                                     itemsize=sizeof(int), format="i")
         self.adists_dim = cvarray(shape=(num_adists,), itemsize=sizeof(int),
                                    format="i")
 
@@ -37,8 +41,12 @@ cdef class Correlated(EnergyAngle_Cython):
             for j in range(self.adists_dim[i]):
                 self.adists_x[i, j] = adists[i]._x[j]
                 self.adists_p[i, j] = adists[i]._p[j]
+            # The interpolation law only applies to tabular distributions
+            self.adists_interp[i] = LINLIN
             if isinstance(adists[i], Tabular):
                 self.adists_type[i] = _ADIST_TYPE_TABULAR
+                self.adists_interp[i] = \
+                    interpolation_code(adists[i].interpolation)
             elif isinstance(adists[i], Uniform):
                 self.adists_type[i] = _ADIST_TYPE_UNIFORM
             elif isinstance(adists[i], Discrete):
@@ -66,52 +74,77 @@ cdef class Correlated(EnergyAngle_Cython):
     def __call__(self, double mu, double Eout):
         return self.eval(mu, Eout)
 
-    cdef double eval(self, double mu, double Eout):
-        # Compute f(Eout) * g(mu, Eout) for the correlated distribution
-        cdef double f, g
+    cdef size_t nearest_adist(self, double Eout, double* f_Eout):
+        """Evaluate the outgoing energy PDF at Eout and return the index of
+        the angular distribution to use there.
+
+        The angular distribution of the nearest tabulated outgoing energy is
+        used, consistent with OpenMC. If two consecutive outgoing energies
+        are equal, the lower distribution is used.
+        """
         cdef size_t i
         cdef double interpolant
-        cdef int max_x
 
-        f = tabular_eval_w_search_params(self.edist_x, self.edist_p,
-                                         self.edist_x.shape[0] - 1,
-                                         self.edist_interpolation, Eout, &i)
+        f_Eout[0] = tabular_eval_w_search_params(
+            self.edist_x, self.edist_p, self.edist_x.shape[0] - 1,
+            self.edist_interpolation, Eout, &i)
 
-        # Pick the nearest angular distribution (consistent with OpenMC)
-        # Make sure the Eout points are not the same value (this happens in a
-        # few evaluations). If they are the same, just use the lower
-        # distribution.
-        interpolant = (self.edist_x[i + 1] - self.edist_x[i])
+        interpolant = self.edist_x[i + 1] - self.edist_x[i]
         if interpolant > 0.:
-            # Now that we made sure the consective Eout points are not the same
-            # continue finding the interpolant to see which distribution we
-            # are closer to
             interpolant = (Eout - self.edist_x[i]) / interpolant
             if interpolant > 0.5:
                 i += 1
+        return i
 
-        # Now find the angular distribution value
-        max_x = self.adists_dim[i] - 1
+    cdef double adist_eval(self, size_t i, double mu):
+        """Evaluate the density of continuous angular distribution i at mu.
+
+        Discrete distributions have no density and evaluate to zero here;
+        the integration routines treat them separately.
+        """
         if self.adists_type[i] == _ADIST_TYPE_TABULAR:
-            g = tabular_eval(self.adists_x[i, :], self.adists_p[i, :],
-                             max_x, LINLIN, mu)
+            return tabular_eval(self.adists_x[i, :], self.adists_p[i, :],
+                                self.adists_dim[i] - 1, self.adists_interp[i],
+                                mu)
         elif self.adists_type[i] == _ADIST_TYPE_UNIFORM:
-            g = 0.5
-        elif self.adists_type[i] == _ADIST_TYPE_DISCRETE:
-            g = discrete_eval(self.adists_x[i, :], self.adists_p[i, :], max_x,
-                              mu)
+            return 0.5
+        return 0.
 
-        return f * g
+    cdef double eval(self, double mu, double Eout):
+        # Compute f(Eout) * g(mu, Eout) for the correlated distribution
+        cdef double f
+        cdef size_t i
+
+        i = self.nearest_adist(Eout, &f)
+        return f * self.adist_eval(i, mu)
 
     cpdef integrate_lab_legendre(self, double[::1] Eouts, int order,
                                  double[::1] mus_grid, double[:, ::1] wgts):
-        """Routine to integrate this distribution represented as a lab-frame
-        and expanded via Legendre polynomials
+        """Integrate this lab-frame distribution over each outgoing energy
+        group, expanding the angular dependence in Legendre polynomials.
+
+        Parameters
+        ----------
+        Eouts : numpy.ndarray of float
+            Outgoing energy group boundaries in eV
+        order : int
+            Legendre expansion order
+        mus_grid : numpy.ndarray of float
+            Cosines at which continuous angular distributions are evaluated
+        wgts : numpy.ndarray of float
+            Quadrature weights mapping values at mus_grid to Legendre moments,
+            indexed by [point, order]
+
+        Returns
+        -------
+        numpy.ndarray of float
+            Moments indexed by [outgoing group, Legendre order]
+
         """
 
         cdef int g, eo, l, p
-        cdef double Eout_hi, Eout_lo
-        cdef double mu_l_min, dE, Eout, dmu, u, value
+        cdef size_t i, k
+        cdef double Eout_hi, Eout_lo, dE, Eout, value, f
         cdef np.ndarray[np.double_t, ndim=2] integral
         cdef np.ndarray[np.double_t, ndim=1] grid
 
@@ -136,27 +169,51 @@ cdef class Correlated(EnergyAngle_Cython):
 
             for eo in range(_N_EOUT):
                 Eout = Eout_lo + ((<double>eo) * dE)
+                i = self.nearest_adist(Eout, &f)
 
-                for p in range(mus_grid.shape[0]):
-                    value = self.eval(mus_grid[p], Eout)
-                    for l in range(grid.shape[0]):
-                        grid[l] = value * wgts[p, l]
+                for l in range(grid.shape[0]):
+                    grid[l] = 0.
+                if self.adists_type[i] == _ADIST_TYPE_DISCRETE:
+                    # The moments of discrete cosines are sums over the
+                    # points: sum_k p_k P_l(mu_k)
+                    for k in range(<size_t>self.adists_dim[i]):
+                        for l in range(grid.shape[0]):
+                            grid[l] += self.adists_p[i, k] * \
+                                eval_legendre(l, self.adists_x[i, k])
+                else:
+                    for p in range(mus_grid.shape[0]):
+                        value = self.adist_eval(i, mus_grid[p])
+                        for l in range(grid.shape[0]):
+                            grid[l] += value * wgts[p, l]
 
                 for l in range(integral.shape[1]):
-                    integral[g, l] += _SIMPSON_WEIGHTS[eo] * grid[l]
+                    integral[g, l] += _SIMPSON_WEIGHTS[eo] * f * grid[l]
             for l in range(integral.shape[1]):
                 integral[g, l] *= dE
 
         return integral
 
     cpdef integrate_lab_histogram(self, double[::1] Eouts, double[::1] mus):
-        """Routine to integrate this distribution represented as a lab-frame
-        and expanded in the histogram bins defined by mus
+        """Integrate this lab-frame distribution over each outgoing energy
+        group and each lab-frame cosine bin.
+
+        Parameters
+        ----------
+        Eouts : numpy.ndarray of float
+            Outgoing energy group boundaries in eV
+        mus : numpy.ndarray of float
+            Cosine bin boundaries
+
+        Returns
+        -------
+        numpy.ndarray of float
+            Integrals indexed by [outgoing group, cosine bin]
+
         """
 
         cdef int g, eo, l, p
-        cdef double Eout_hi, Eout_lo
-        cdef double mu_l_min, dE, Eout, dmu, u, value
+        cdef size_t i, k
+        cdef double Eout_hi, Eout_lo, dE, Eout, dmu, u, value, f, mu_k
         cdef np.ndarray[np.double_t, ndim=2] integral
         cdef np.ndarray[np.double_t, ndim=1] grid
 
@@ -181,17 +238,31 @@ cdef class Correlated(EnergyAngle_Cython):
 
             for eo in range(_N_EOUT):
                 Eout = Eout_lo + ((<double>eo) * dE)
+                i = self.nearest_adist(Eout, &f)
 
-                for l in range(mus.shape[0] - 1):
-                    value = 0.
-                    dmu = mus[l + 1] - mus[l]
-                    for p in range(_N_QUAD):
-                        u = _POINTS[p] * dmu + mus[l]
-                        value += _WEIGHTS[p] * self.eval(u, Eout)
-                    grid[l] = value * dmu
+                if self.adists_type[i] == _ADIST_TYPE_DISCRETE:
+                    # Put each discrete cosine's probability in its bin; a
+                    # cosine on the upper boundary goes in the last bin
+                    for l in range(grid.shape[0]):
+                        grid[l] = 0.
+                    for k in range(<size_t>self.adists_dim[i]):
+                        mu_k = self.adists_x[i, k]
+                        if mu_k < mus[0] or mu_k > mus[mus.shape[0] - 1]:
+                            continue
+                        l = min(<int>bisect(mus, mu_k) - 1,
+                                <int>grid.shape[0] - 1)
+                        grid[l] += self.adists_p[i, k]
+                else:
+                    for l in range(mus.shape[0] - 1):
+                        value = 0.
+                        dmu = mus[l + 1] - mus[l]
+                        for p in range(_N_QUAD):
+                            u = _POINTS[p] * dmu + mus[l]
+                            value += _WEIGHTS[p] * self.adist_eval(i, u)
+                        grid[l] = value * dmu
 
                 for l in range(integral.shape[1]):
-                    integral[g, l] += _SIMPSON_WEIGHTS[eo] * grid[l]
+                    integral[g, l] += _SIMPSON_WEIGHTS[eo] * f * grid[l]
             for l in range(integral.shape[1]):
                 integral[g, l] *= dE
 

@@ -1,3 +1,19 @@
+"""Pre-processing of one nuclide or thermal scattering library.
+
+The :class:`Ndpp` class takes a single :class:`openmc.data.IncidentNeutron`
+or :class:`openmc.data.ThermalScattering` library and computes, on an
+adaptively-refined incoming energy grid, the group-to-group scattering
+matrices (as Legendre moments or angular histograms) and the fission energy
+spectra (total, prompt, and per-delayed-group) needed to tally multi-group
+cross sections with continuous-energy transport.
+
+The incoming energy grid is built by :func:`ndpp.evaluators.linearizer_wrapper`,
+which adds points until the processed data can be linearly interpolated to
+within the requested tolerance. The incoming energy range is split into
+subdomains that are processed in parallel with :class:`multiprocessing.Pool`.
+
+"""
+
 from collections.abc import MutableMapping
 from multiprocessing import Pool
 import sys
@@ -6,6 +22,7 @@ from functools import reduce
 
 import numpy as np
 import h5py
+import scipy.special as ss
 
 import openmc.data
 from openmc.data.data import K_BOLTZMANN
@@ -475,7 +492,21 @@ class Ndpp(object):
             self.group_structure.group_edges[0] = 0.
 
     def _compute_neutron(self, ikT, kT, strT):
-        """Compute the pre-processed data for IncidentNeutron data
+        """Compute the pre-processed data for IncidentNeutron data.
+
+        Inelastic data is temperature independent and so is only computed
+        for the first temperature; elastic and fission data are computed for
+        every temperature.
+
+        Parameters
+        ----------
+        ikT : int
+            Index of this temperature in :attr:`kTs`
+        kT : float
+            Temperature of the target in eV
+        strT : str
+            Temperature string (e.g., '294K') used to index the library
+
         """
 
         if _FISSION_MTS.intersection(set(self.library.reactions)):
@@ -499,7 +530,23 @@ class Ndpp(object):
             self._compute_chi(kT, strT)
 
     def _compute_thermal(self, kT, strT):
-        """Computes the pre-processed data for the ThermalScattering data
+        """Compute the pre-processed data for ThermalScattering data.
+
+        Incoherent inelastic data is processed with either the discrete
+        (equiprobable outgoing energy and cosine) or the continuous
+        (correlated energy-angle) evaluator, depending on the representation
+        in the library. Elastic data may be coherent, incoherent, or both
+        (see :func:`ndpp.evaluators.sab_elastic_parts`). The results are
+        stored in :attr:`elastic` and :attr:`elastic_energy` and in
+        :attr:`inelastic` and :attr:`inelastic_energy`, keyed by `strT`.
+
+        Parameters
+        ----------
+        kT : float
+            Temperature of the moderator in eV
+        strT : str
+            Temperature string (e.g., '294K') used to index the library
+
         """
 
         # Calculate the scattering data
@@ -654,8 +701,21 @@ class Ndpp(object):
         self.elastic[strT] = SparseScatters(self.elastic[strT])
 
     def _compute_elastic(self, kT, strT):
-        """Computes the pre-processed energy-angle data from the elastic
+        """Compute the pre-processed energy-angle data from the elastic
         scattering reaction of an IncidentNeutron dataset.
+
+        Below :attr:`freegas_cutoff` times `kT` the free-gas kernel (with the
+        constant cross section or Doppler-broadened cross section treatment
+        set by :attr:`freegas_method`) is used; above it the target is
+        treated as at rest.
+
+        Parameters
+        ----------
+        kT : float
+            Temperature of the target in eV
+        strT : str
+            Temperature string (e.g., '294K') used to index the library
+
         """
 
         # Get our reaction data
@@ -793,8 +853,22 @@ class Ndpp(object):
         self.elastic[strT] = SparseScatters(self.elastic[strT])
 
     def _compute_inelastic(self, kT, strT):
-        """Computes the pre-processed energy-angle data from the inelastic
+        """Compute the pre-processed energy-angle data from the inelastic
         scattering reactions of an IncidentNeutron dataset.
+
+        Every non-elastic, non-fission reaction that emits neutrons (as listed
+        in :data:`_INELASTIC_MTS`) is included, both with and without its
+        neutron multiplicity, and the results are stored in :attr:`inelastic`,
+        :attr:`nu_inelastic`, and :attr:`inelastic_energy`.
+
+        Parameters
+        ----------
+        kT : float
+            Temperature of the target in eV (unused, since inelastic data is
+            temperature independent, but kept for a uniform interface)
+        strT : str
+            Temperature string (e.g., '294K') used to index the library
+
         """
 
         # store a short hand to the library itself and the atomic weight ratio
@@ -1037,8 +1111,21 @@ class Ndpp(object):
         self.inelastic = SparseScatters(self.inelastic)
 
     def _compute_chi(self, kT, strT):
-        """Computes the pre-processed fission spectral data from an
+        """Compute the pre-processed fission spectral data from an
         IncidentNeutron dataset.
+
+        The total, prompt, and each delayed-group fission spectrum are
+        integrated over the outgoing groups and weighted by the corresponding
+        neutron yields and fission cross sections; the results are stored in
+        :attr:`chi` and :attr:`chi_energy`.
+
+        Parameters
+        ----------
+        kT : float
+            Temperature of the target in eV
+        strT : str
+            Temperature string (e.g., '294K') used to index the library
+
         """
 
         # Build the incoming energy grids.
@@ -1351,6 +1438,24 @@ class Ndpp(object):
 
 
 def get_inelastic_xs(Eins, rxns, xs_func):
+    """Sum the inelastic cross sections of several reactions.
+
+    Parameters
+    ----------
+    Eins : numpy.ndarray
+        Incoming energies in eV
+    rxns : Iterable of openmc.data.Reaction
+        Reactions to sum; only its length is used
+    xs_func : Iterable of openmc.data.Function1D
+        Cross section of each reaction in `rxns`
+
+    Returns
+    -------
+    numpy.ndarray
+        Summed cross section at each incoming energy, in barns. Reactions
+        do not contribute at or below their threshold.
+
+    """
     inelastic_xs = np.zeros_like(Eins)
     # Get the cross section for each reaction/product pair
     for r, rxn in enumerate(rxns):
@@ -1363,6 +1468,34 @@ def get_inelastic_xs(Eins, rxns, xs_func):
 
 
 def initialize_quadrature(order):
+    r"""Build the Lagrange-Gauss quadrature used to obtain Legendre moments.
+
+    The angular distribution is evaluated at the :data:`_K_LAGRANGE` roots
+    :math:`\mu_k` of :math:`P_K(\mu)`. Interpolating through those points
+    with Lagrange polynomials :math:`f_k(\mu)` and integrating each moment
+    with an :math:`N`-point Gauss-Legendre rule gives
+
+    .. math::
+
+        \int_{-1}^1 P_l(\mu) p(\mu) d\mu \approx \sum_k p(\mu_k)
+        \sum_n w_n P_l(\mu_n) f_k(\mu_n) = \sum_k p(\mu_k) W_{k,l}
+
+    where :math:`N = \lceil (K + L - 1) / 2 \rceil` is large enough to
+    integrate the product of the interpolant and :math:`P_L` exactly.
+
+    Parameters
+    ----------
+    order : int
+        Maximum Legendre order, :math:`L`
+
+    Returns
+    -------
+    mus_k : numpy.ndarray
+        Cosines at which the distribution must be evaluated
+    wgts : numpy.ndarray
+        Weights :math:`W_{k,l}` with shape (:data:`_K_LAGRANGE`, order + 1)
+
+    """
     # Set our lab-frame angles to calculate at and calculate the weights
     # of the quadrature integration
     # N is the quadrature integration order and K is the number of Lagrange
@@ -1389,6 +1522,7 @@ def initialize_quadrature(order):
     # points.
     # First define the interpolationg function
     def f_k(mu, k, mus_k):
+        """Evaluate the k-th Lagrange basis polynomial at mu."""
         # mu is the value to to evaluate at
         # k is the order of the lagrange function
         # mus_k is a list of our interpolant points
@@ -1424,6 +1558,24 @@ def initialize_quadrature(order):
 
 
 def _sparsify(energy, data):
+    """Flatten a list of sparse scattering matrices for writing to HDF5.
+
+    Parameters
+    ----------
+    energy : Iterable of float
+        Incoming energy grid; one matrix per point
+    data : Iterable of ndpp.SparseScatter
+        Scattering matrix at each incoming energy
+
+    Returns
+    -------
+    g_out_bounds : numpy.ndarray of int
+        1-based minimum and maximum non-zero outgoing group at each incoming
+        energy, with shape (len(energy), 2); 0 means no non-zero data
+    flattened : numpy.ndarray
+        Concatenation of the non-zero rows of every matrix
+
+    """
     g_out_bounds = np.zeros((len(energy), 2), dtype=int)
     flattened = []
     for ei in range(len(energy)):
@@ -1437,6 +1589,27 @@ def _sparsify(energy, data):
 
 
 def _unsparsify(g_min, g_max, flat_data, shape):
+    """Rebuild sparse scattering matrices from their flattened HDF5 form.
+
+    This is the inverse of :func:`_sparsify`, after the group bounds have been
+    converted back to 0-based indices.
+
+    Parameters
+    ----------
+    g_min, g_max : numpy.ndarray of int
+        0-based minimum and maximum outgoing group at each incoming energy;
+        -1 means the matrix is all zeros
+    flat_data : numpy.ndarray
+        Concatenated non-zero rows of every matrix
+    shape : tuple of int
+        Shape of the dense matrix, (num_groups, num_angle)
+
+    Returns
+    -------
+    ndpp.SparseScatters
+        Scattering matrix at each incoming energy
+
+    """
     data = []
     orders = shape[-1]
     twod_data = flat_data.reshape((-1, orders))
@@ -1453,6 +1626,27 @@ def _unsparsify(g_min, g_max, flat_data, shape):
 
 
 def _sparsify_chi(energy, data, index):
+    """Flatten one component of the fission spectra for writing to HDF5.
+
+    Parameters
+    ----------
+    energy : Iterable of float
+        Incoming energy grid
+    data : ndpp.SparseScatters
+        Fission spectra at each incoming energy; column 0 is the total,
+        column 1 the prompt, and columns 2 and up each delayed group
+    index : int
+        Column of `data` to flatten
+
+    Returns
+    -------
+    g_out_bounds : numpy.ndarray of int
+        1-based minimum and maximum non-zero outgoing group at each incoming
+        energy, with shape (len(energy), 2); 0 means no non-zero data
+    flattened : numpy.ndarray
+        Column `index` of every matrix, concatenated
+
+    """
     g_out_bounds = np.zeros((len(energy), 2), dtype=int)
     for ei in range(len(energy)):
         matrix = data[ei, :, index]
@@ -1482,6 +1676,32 @@ def _sparsify_chi(energy, data, index):
 def _unsparsify_chi(total_g_min, total_g_max, total_flat,
                     prompt_g_min, prompt_g_max, prompt_flat,
                     delay_g_min, delay_g_max, delay_flat, shape):
+    """Rebuild fission spectra from their flattened HDF5 form.
+
+    Parameters
+    ----------
+    total_g_min, total_g_max : numpy.ndarray of int
+        0-based outgoing group bounds of the total spectrum
+    total_flat : numpy.ndarray
+        Flattened total spectrum
+    prompt_g_min, prompt_g_max : numpy.ndarray of int
+        0-based outgoing group bounds of the prompt spectrum
+    prompt_flat : numpy.ndarray
+        Flattened prompt spectrum
+    delay_g_min, delay_g_max : list of numpy.ndarray of int
+        0-based outgoing group bounds of each delayed group's spectrum; -1
+        means no data at that incoming energy
+    delay_flat : list of numpy.ndarray
+        Flattened spectrum of each delayed group
+    shape : tuple of int
+        Shape of the dense matrix, (num_groups, 2 + num_delayed_groups)
+
+    Returns
+    -------
+    ndpp.SparseScatters
+        Fission spectra at each incoming energy
+
+    """
     data = []
 
     # Initialize counters for the total, prompt, and delayed data

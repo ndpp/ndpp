@@ -11,6 +11,7 @@ from .bisect cimport bisect, bisect_int
 from .cconstants cimport *
 from .cevals cimport *
 from .energyangledist cimport EnergyAngle_Cython
+from scipy.special.cython_special cimport eval_legendre
 
 cdef class Correlated(EnergyAngle_Cython):
     """ Class to contain the data and methods for a correlated distribution;
@@ -18,7 +19,12 @@ cdef class Correlated(EnergyAngle_Cython):
     cdef double[:, ::1] adists_x
     cdef double[:, ::1] adists_p
     cdef int[::1] adists_type
+    cdef int[::1] adists_interp
     cdef int[::1] adists_dim
+
+    cdef size_t nearest_adist(self, double Eout, double* f_Eout)
+
+    cdef double adist_eval(self, size_t i, double mu)
 
     cdef double eval(self, double mu, double Eout)
 

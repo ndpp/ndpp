@@ -1,3 +1,13 @@
+"""Interpolation of openmc.data and openmc.stats distributions in incoming
+energy.
+
+Secondary distributions are tabulated at a set of incoming energies. Before
+integrating at an arbitrary incoming energy, NDPP builds the distribution at
+that energy from the two bounding tables, using unit-base interpolation
+(scaling each table's outgoing domain to [0, 1]) unless noted otherwise.
+
+"""
+
 from numbers import Real
 
 import numpy as np
@@ -14,9 +24,24 @@ _LIN_TOL = 0.00001
 
 
 def interpolate_kalbach(this, Ein):
-    """Interpolates the data an openmc.data.KalbachMann object and returns
-    the outgoing energy PDF, precompound and slope factors as a function of the
-    outgoing energy, all at the specified Ein.
+    """Interpolate a Kalbach-Mann distribution to an incoming energy.
+
+    Parameters
+    ----------
+    this : openmc.data.KalbachMann
+        Distribution to interpolate
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    openmc.stats.Univariate
+        Outgoing energy distribution
+    openmc.data.Tabulated1D
+        Precompound factor versus outgoing energy
+    openmc.data.Tabulated1D
+        Angular distribution slope versus outgoing energy
+
     """
     if Ein >= this._energy[-1]:
         i = len(this._energy) - 2
@@ -43,9 +68,23 @@ def interpolate_kalbach(this, Ein):
 
 
 def interpolate_uncorr(this, Ein):
-    """Interpolates the data an openmc.data.UncorrelatedAngleEnergy object and
-    returns the outgoing energy PDF and angular distribution at the specified
-    Ein.
+    """Interpolate an uncorrelated angle-energy distribution to an incoming
+    energy.
+
+    Parameters
+    ----------
+    this : openmc.data.UncorrelatedAngleEnergy
+        Distribution to interpolate
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    openmc.stats.Univariate
+        Outgoing energy distribution
+    openmc.stats.Univariate
+        Angular distribution (isotropic if the data has none)
+
     """
     edist = interpolate_distribution(this._energy, Ein)
 
@@ -58,9 +97,29 @@ def interpolate_uncorr(this, Ein):
 
 
 def interpolate_corr(this, Ein):
-    """Interpolates the data an openmc.data.CorrelatedAngleEnergy object and
-    returns the outgoing energy PDF and angular distributions at the specified
-    Ein.
+    """Interpolate a correlated angle-energy distribution to an incoming
+    energy.
+
+    The outgoing energy distribution is interpolated with unit-base
+    interpolation. For each of its outgoing energies, the angular
+    distribution is found at the corresponding unit-base position in the
+    lower and upper incoming energy tables, then interpolated between them.
+
+    Parameters
+    ----------
+    this : openmc.data.CorrelatedAngleEnergy
+        Distribution to interpolate
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    openmc.stats.Univariate
+        Outgoing energy distribution
+    list of openmc.stats.Univariate
+        Angular distribution at each outgoing energy point of the outgoing
+        energy distribution
+
     """
     if Ein >= this._energy[-1]:
         i = len(this._energy) - 2
@@ -236,6 +295,21 @@ def interpolate_function(this, that, my_in, this_in, that_in, interp_type):
 
 
 def _interpolate_AngleDistribution(this, Ein):
+    """Interpolate an angular distribution to an incoming energy.
+
+    Parameters
+    ----------
+    this : openmc.data.AngleDistribution
+        Distribution to interpolate
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    openmc.stats.Univariate
+        Distribution at Ein
+
+    """
     if Ein >= this._energy[-1]:
         i = len(this._energy) - 2
     elif Ein <= this._energy[0]:
@@ -249,6 +323,22 @@ def _interpolate_AngleDistribution(this, Ein):
 
 
 def _interpolate_ContinuousTabularDistribution(this, Ein):
+    """Interpolate a tabular outgoing energy distribution to an incoming
+    energy (the lower table is used for histogram interpolation).
+
+    Parameters
+    ----------
+    this : openmc.data.ContinuousTabular
+        Distribution to interpolate
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    openmc.stats.Univariate
+        Distribution at Ein
+
+    """
     if Ein >= this._energy[-1]:
         i = len(this._energy) - 2
     elif Ein <= this._energy[0]:
@@ -274,6 +364,22 @@ def _interpolate_ContinuousTabularDistribution(this, Ein):
 
 
 def _interpolate_ArbitraryTabulatedDistribution(this, Ein):
+    """Interpolate an arbitrary tabulated energy distribution to an incoming
+    energy.
+
+    Parameters
+    ----------
+    this : openmc.data.ArbitraryTabulated
+        Distribution to interpolate
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    openmc.data.Tabulated1D
+        Distribution at Ein
+
+    """
     if Ein >= this._energy[-1]:
         i = len(this._energy) - 2
     elif Ein <= this._energy[0]:
@@ -289,6 +395,29 @@ def _interpolate_ArbitraryTabulatedDistribution(this, Ein):
 
 
 def _interpolate_Tabulated1D(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two tabulated functions.
+
+    Parameters
+    ----------
+    this : openmc.data.Tabulated1D
+        Distribution at the lower tabulated point
+    that : openmc.data.Tabulated1D
+        Distribution at the upper tabulated point
+    my_in : float
+        Value to interpolate to
+    this_in : float
+        Tabulated value corresponding to `this`
+    that_in : float
+        Tabulated value corresponding to `that`
+    interp_type : {'unit-base', 'nearest', 'linear'}
+        Interpolation scheme
+
+    Returns
+    -------
+    openmc.data.Tabulated1D
+        Interpolated distribution
+
+    """
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
@@ -340,6 +469,29 @@ def _interpolate_Tabulated1D(this, that, my_in, this_in, that_in, interp_type):
 
 
 def _interpolate_Polynomial(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two polynomials.
+
+    Parameters
+    ----------
+    this : openmc.data.Polynomial
+        Distribution at the lower tabulated point
+    that : openmc.data.Polynomial
+        Distribution at the upper tabulated point
+    my_in : float
+        Value to interpolate to
+    this_in : float
+        Tabulated value corresponding to `this`
+    that_in : float
+        Tabulated value corresponding to `that`
+    interp_type : {'unit-base', 'nearest', 'linear'}
+        Interpolation scheme
+
+    Returns
+    -------
+    openmc.data.Polynomial
+        Interpolated distribution
+
+    """
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
@@ -367,68 +519,67 @@ def _interpolate_Polynomial(this, that, my_in, this_in, that_in, interp_type):
 
 
 def _interpolate_Discrete(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two discrete distributions.
+
+    A discrete distribution cannot be interpolated point-by-point the way a
+    density can. Instead, consistent with how OpenMC samples these
+    distributions (choosing the lower or upper table with probability
+    1 - f or f), the result is the probability-weighted mixture of the two
+    tables, with the interpolation factor f limited to [0, 1].
+
+    """
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
-            x, p = this._x, this._p
-        else:
-            x, p = that._x, that._p
+            return openmc.stats.Discrete(this.x, this.p)
+        return openmc.stats.Discrete(that.x, that.p)
 
-    elif interp_type == 'linear':
+    if that_in != this_in:
         f = (my_in - this_in) / (that_in - this_in)
-        if np.array_equal(this._x, that._x):
-            # Same x's so just interpolate the p's
-            x = this._x
-            p = (1. - f) * this._p + f * that._p
-        elif len(this._x) == len(that._x):
-            # Same number of x's so we just have a shift in x we have to
-            # include
-            x = (1. - f) * this._x + f * that._x
-            p = (1. - f) * this._p + f * that._p
-        else:
-            # different number of x's
-            x = np.union1d(this._x, that._x)
-            p = (1. - f) * pdf(this, x) + f * pdf(that, x)
+    else:
+        f = 0.
+    f = min(max(f, 0.), 1.)
 
-    elif interp_type == 'unit-base':
-        # The first step is to convert this and that to a 'unit-base',
-        # that is, an x,y grid whose domain is [0,1] instead of its current
-        # domain.
-        # First, get a common x grid structure between this and that
-        this_dx = this._x[-1] - this._x[0]
-        if this_dx > 0.:
-            inv_dx = 1. / this_dx
-        else:
-            inv_dx = 0.
-        ub_this_x = inv_dx * (this._x - this._x[0])
+    # Combine the points of both tables, merging coincident points
+    x = np.concatenate((this.x, that.x))
+    p = np.concatenate(((1. - f) * np.asarray(this.p),
+                        f * np.asarray(that.p)))
+    x, inverse = np.unique(x, return_inverse=True)
+    p = np.bincount(inverse, weights=p)
 
-        that_dx = that._x[-1] - that._x[0]
-        if that_dx > 0.:
-            inv_dx = 1. / that_dx
-        else:
-            inv_dx = 0.
-        ub_that_x = inv_dx * (that._x - that._x[0])
+    # Normalize
+    total = np.sum(p)
+    if total > 0.:
+        p = p / total
 
-        ub_x = np.union1d(ub_this_x, ub_that_x)
-
-        # Get our interpolant
-        f = (my_in - this_in) / (that_in - this_in)
-        p = (1. - f) * pdf(this, this._x[0] + this_dx * ub_x) + \
-            f * pdf(that, that._x[0] + that_dx * ub_x)
-        # Now get a new x grid
-        x = (1. - f) * (this._x[0] + this_dx * ub_x) + \
-            f * (that._x[0] + that_dx * ub_x)
-
-    # Normalize p
-    p = np.divide(p, np.sum(p))
-
-    # And create our new distribution
-    new = openmc.stats.Discrete(x, p)
-
-    return new
+    return openmc.stats.Discrete(x, p)
 
 
 def _interpolate_Uniform(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two uniform distributions; the result is tabular
+    since the bounds can change.
+
+    Parameters
+    ----------
+    this : openmc.stats.Uniform
+        Distribution at the lower tabulated point
+    that : openmc.stats.Uniform
+        Distribution at the upper tabulated point
+    my_in : float
+        Value to interpolate to
+    this_in : float
+        Tabulated value corresponding to `this`
+    that_in : float
+        Tabulated value corresponding to `that`
+    interp_type : {'unit-base', 'nearest', 'linear'}
+        Interpolation scheme
+
+    Returns
+    -------
+    openmc.stats.Tabular
+        Interpolated distribution
+
+    """
 
     tab_this = _uniform_to_tabular(this)
     tab_that = _uniform_to_tabular(that)
@@ -446,6 +597,30 @@ def _interpolate_Uniform(this, that, my_in, this_in, that_in, interp_type):
 
 
 def _interpolate_Maxwell(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two Maxwell distributions by interpolating the
+    temperature.
+
+    Parameters
+    ----------
+    this : openmc.stats.Maxwell
+        Distribution at the lower tabulated point
+    that : openmc.stats.Maxwell
+        Distribution at the upper tabulated point
+    my_in : float
+        Value to interpolate to
+    this_in : float
+        Tabulated value corresponding to `this`
+    that_in : float
+        Tabulated value corresponding to `that`
+    interp_type : {'unit-base', 'nearest', 'linear'}
+        Interpolation scheme
+
+    Returns
+    -------
+    openmc.stats.Maxwell
+        Interpolated distribution
+
+    """
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
@@ -463,6 +638,30 @@ def _interpolate_Maxwell(this, that, my_in, this_in, that_in, interp_type):
 
 
 def _interpolate_Watt(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two Watt distributions by interpolating their
+    parameters.
+
+    Parameters
+    ----------
+    this : openmc.stats.Watt
+        Distribution at the lower tabulated point
+    that : openmc.stats.Watt
+        Distribution at the upper tabulated point
+    my_in : float
+        Value to interpolate to
+    this_in : float
+        Tabulated value corresponding to `this`
+    that_in : float
+        Tabulated value corresponding to `that`
+    interp_type : {'unit-base', 'nearest', 'linear'}
+        Interpolation scheme
+
+    Returns
+    -------
+    openmc.stats.Watt
+        Interpolated distribution
+
+    """
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
@@ -481,6 +680,30 @@ def _interpolate_Watt(this, that, my_in, this_in, that_in, interp_type):
 
 
 def _interpolate_Tabular(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two tabular distributions; the result is
+    renormalized.
+
+    Parameters
+    ----------
+    this : openmc.stats.Tabular
+        Distribution at the lower tabulated point
+    that : openmc.stats.Tabular
+        Distribution at the upper tabulated point
+    my_in : float
+        Value to interpolate to
+    this_in : float
+        Tabulated value corresponding to `this`
+    that_in : float
+        Tabulated value corresponding to `that`
+    interp_type : {'unit-base', 'nearest', 'linear'}
+        Interpolation scheme
+
+    Returns
+    -------
+    openmc.stats.Tabular
+        Interpolated distribution
+
+    """
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
@@ -549,6 +772,30 @@ def _interpolate_Tabular(this, that, my_in, this_in, that_in, interp_type):
 
 
 def _interpolate_Legendre(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two Legendre expansions by interpolating their
+    coefficients.
+
+    Parameters
+    ----------
+    this : openmc.stats.Legendre
+        Distribution at the lower tabulated point
+    that : openmc.stats.Legendre
+        Distribution at the upper tabulated point
+    my_in : float
+        Value to interpolate to
+    this_in : float
+        Tabulated value corresponding to `this`
+    that_in : float
+        Tabulated value corresponding to `that`
+    interp_type : {'unit-base', 'nearest', 'linear'}
+        Interpolation scheme
+
+    Returns
+    -------
+    openmc.stats.Legendre
+        Interpolated distribution
+
+    """
 
     if interp_type == 'nearest':
         if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
@@ -566,33 +813,69 @@ def _interpolate_Legendre(this, that, my_in, this_in, that_in, interp_type):
 
 
 def _interpolate_Mixture(this, that, my_in, this_in, that_in, interp_type):
+    """Interpolate between two mixtures with the same number of
+    distributions, component by component.
 
-        if interp_type == 'nearest':
-            if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
-                return this
-            else:
-                return that
-        elif interp_type in ['unit-base', 'linear']:
-            # Find the interpolant
-            f = (my_in - this_in) / (that_in - this_in)
-            if len(this.probability) == len(that.probability):
-                prob = np.zeros_like(this.probability)
-                dist = [None] * len(this.probability)
-                for i in range(len(this.probability)):
-                    prob[i] = (1. - f) * this.probability[i] + \
-                        f * that.probability[i]
-                    dist[i] = interpolate_function(
-                        this.distribution[i], that.distribution[i], my_in,
-                        this_in, that_in, interp_type)
-                new = openmc.stats.Mixture(prob, dist)
-                return new
-            else:
-                raise ValueError("Can not interpolate on openmc.stats.Mixture "
-                                 "objects with different number of "
-                                 "distributions")
+    Parameters
+    ----------
+    this : openmc.stats.Mixture
+        Distribution at the lower tabulated point
+    that : openmc.stats.Mixture
+        Distribution at the upper tabulated point
+    my_in : float
+        Value to interpolate to
+    this_in : float
+        Tabulated value corresponding to `this`
+    that_in : float
+        Tabulated value corresponding to `that`
+    interp_type : {'unit-base', 'nearest', 'linear'}
+        Interpolation scheme
+
+    Returns
+    -------
+    openmc.stats.Mixture
+        Interpolated distribution
+
+    """
+
+    if interp_type == 'nearest':
+        if np.abs(my_in - this_in) <= np.abs(my_in - that_in):
+            return this
+        else:
+            return that
+    elif interp_type in ['unit-base', 'linear']:
+        # Find the interpolant
+        f = (my_in - this_in) / (that_in - this_in)
+        if len(this.probability) == len(that.probability):
+            prob = np.zeros_like(this.probability)
+            dist = [None] * len(this.probability)
+            for i in range(len(this.probability)):
+                prob[i] = (1. - f) * this.probability[i] + \
+                    f * that.probability[i]
+                dist[i] = interpolate_function(
+                    this.distribution[i], that.distribution[i], my_in,
+                    this_in, that_in, interp_type)
+            new = openmc.stats.Mixture(prob, dist)
+            return new
+        else:
+            raise ValueError("Can not interpolate on openmc.stats.Mixture "
+                             "objects with different number of "
+                             "distributions")
 
 
 def _uniform_to_tabular(this):
+    """Represent a uniform distribution as a histogram tabular distribution.
+
+    Parameters
+    ----------
+    this : openmc.stats.Uniform
+        Distribution to convert
+
+    Returns
+    -------
+    openmc.stats.Tabular
+
+    """
     prob = 1. / (this._b - this._a)
     t = openmc.stats.Tabular(np.array([this._a, this._b]),
                              np.array([prob, prob]), 'histogram')

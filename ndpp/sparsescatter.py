@@ -1,3 +1,13 @@
+"""Sparse storage for group-to-group scattering and fission matrices.
+
+NDPP matrices are dense in the angular dimension (Legendre moments or cosine
+bins) but are usually non-zero over only a contiguous band of outgoing groups.
+:class:`SparseScatter` therefore stores just the rows between the lowest and
+highest non-zero outgoing group, and :class:`SparseScatters` holds one such
+matrix per incoming energy.
+
+"""
+
 import operator
 from copy import deepcopy
 from numbers import Real, Integral
@@ -77,7 +87,7 @@ def _generic_addsub(self, other, operator):
         return NotImplemented
 
 
-def _generic_muldiv(self, other, operator):
+def _generic_muldiv(self, other, op):
     """The * and / operations have the same code except for the actual
     performance of the operation. This function therefore aggregates this
     code and generalizes the operation for the purposes of reducing code
@@ -86,7 +96,7 @@ def _generic_muldiv(self, other, operator):
     if isinstance(other, Real):
         result = deepcopy(self)
         # The shape doesn't change, so we can just operate on the data
-        result.data = operator(result.data, other)
+        result.data = op(result.data, other)
         return result
 
     elif isinstance(other, np.ndarray):
@@ -94,7 +104,7 @@ def _generic_muldiv(self, other, operator):
             raise ValueError("Shapes must be identical")
         else:
             sother = SparseScatter(other)
-            return operator(self, sother)
+            return op(self, sother)
 
     elif isinstance(other, SparseScatter):
         if self.shape != other.shape:
@@ -104,7 +114,7 @@ def _generic_muldiv(self, other, operator):
             # since self is 0s, we can just pass that back
             return deepcopy(self)
         elif other.gout_min == -1:
-            if operator == operator.mul:
+            if op is operator.mul:
                 # Then other is just 0s, so the combination will be too;
                 # since other is 0s, we can just pass that back
                 return deepcopy(other)
@@ -112,7 +122,7 @@ def _generic_muldiv(self, other, operator):
                 # Then we will be dividing by 0; just return self and set the
                 # values of self.data to NaN
                 result = deepcopy(self)
-                result.data = np.NaN
+                result.data = np.full_like(result.data, np.nan)
                 return result
         else:
             if self.gout_min == other.gout_min and \
@@ -123,12 +133,12 @@ def _generic_muldiv(self, other, operator):
                 result.gout_min = self.gout_min
                 result.gout_max = self.gout_max
                 result.shape = self.shape
-                result.data = operator(self.data, other.data)
+                result.data = op(self.data, other.data)
             else:
                 # Given the rarity of an element-by-element matrix mult/div,
                 # lets just handle the remaining case by converting to ndarrays
                 # and reconverting back to sparse data
-                result = SparseScatter(operator(self.toarray(),
+                result = SparseScatter(op(self.toarray(),
                                                 other.toarray()))
             return result
 
@@ -161,13 +171,9 @@ class SparseScatters(object):
                 e, g, L = indices
 
                 if isinstance(e, slice):
-                    e_start, e_stop, e_step = e.indices(len(self.scatters))
-                    e_size = (e_stop - e_start) // e_step
-
-                    result = [None] * e_size
-                    for ie in range(e_start, e_stop, e_step):
-                        result[ie] = self.scatters[ie][g, L]
-                    return np.array(result)
+                    e_range = range(*e.indices(len(self.scatters)))
+                    return np.array([self.scatters[ie][g, L]
+                                     for ie in e_range])
                 else:
                     # Get the entry in our array
                     my_scatter = self.scatters[e]
@@ -201,10 +207,9 @@ class SparseScatters(object):
                     self.scatters[e][g, L] = value
             elif len(indices) == 1:
                 self.scatters[indices[0]] = value
-        elif isinstance(indices, int):
-            # Then we will assume this is to get access to the SparseScatter
-            # object
-            return self.scatters[indices]
+        elif isinstance(indices, Integral):
+            # Then we will assume this is to set the SparseScatter object
+            self.scatters[indices] = value
         else:
             raise ValueError("Invalid Indices")
 
@@ -212,6 +217,14 @@ class SparseScatters(object):
         return self.scatters.shape[0]
 
     def append(self, value):
+        """Append a scattering matrix for one more incoming energy.
+
+        Parameters
+        ----------
+        value : SparseScatter
+            Matrix to append
+
+        """
         if isinstance(value, SparseScatter):
             self.scatters = np.append(self.scatters, [value], axis=0)
         else:
@@ -257,6 +270,11 @@ class SparseScatter(object):
         Highest outgoing group index
 
     """
+
+    # Make NumPy defer to this class's reflected operators (e.g., so that
+    # ``ndarray - SparseScatter`` calls :meth:`__rsub__` once rather than
+    # broadcasting the operation over every element of the array)
+    __array_ufunc__ = None
 
     def __init__(self, matrix=None, minimum_relative_threshold=None,
                  scatter_format=None):
@@ -318,10 +336,9 @@ class SparseScatter(object):
                 # Then we will have a 2D return type
                 # Get start, stop, and size info for our particular data
                 g_start, g_stop, g_step = g.indices(self.shape[0])
-                g_size = (g_stop - g_start) // g_step
+                g_size = len(range(g_start, g_stop, g_step))
 
-                L_start, L_stop, L_step = L.indices(self.shape[1])
-                L_size = (L_stop - L_start) // L_step
+                L_size = len(range(*L.indices(self.shape[1])))
 
                 # Allocate storage
                 result = np.empty((g_size, L_size))
@@ -336,7 +353,7 @@ class SparseScatter(object):
                         # We have to return the data for the group in question
                         # since there is no funny business with the 2nd-dim
                         # slice, just use it here w/ Numpy.
-                        result[i, :] = self.data[g_idx, L]
+                        result[i, :] = self.data[g_idx - self.gout_min, L]
 
                     # Increment the location in result
                     i += 1
@@ -345,7 +362,7 @@ class SparseScatter(object):
                 # Then we will have a 1D return type
                 # Get start, stop, and size info for our particular data
                 g_start, g_stop, g_step = g.indices(self.shape[0])
-                g_size = (g_stop - g_start) // g_step
+                g_size = len(range(g_start, g_stop, g_step))
 
                 # Allocate storage
                 result = np.empty((g_size))
@@ -368,12 +385,12 @@ class SparseScatter(object):
             elif L_is_slice:
                 if g < self.gout_min or g > self.gout_max:
                     # It will be all zeros, but lets figure out how many
-                    L_start, L_stop, L_step = L.indices(self.shape[1])
-                    L_size = (L_stop - L_start) // L_step
+                    L_size = len(range(*L.indices(self.shape[1])))
                     result = np.zeros(L_size)
                 else:
-                    # Just rely on numpy's __getitem__
-                    result = self.data[g, L]
+                    # Just rely on numpy's __getitem__, after adjusting the
+                    # group index for the rows that are not stored
+                    result = self.data[g - self.gout_min, L]
 
                 return result
             else:
@@ -409,7 +426,8 @@ class SparseScatter(object):
         return _generic_addsub(self, other, operator.sub)
 
     def __rsub__(self, other):
-        return self.__sub__(other)
+        # other - self == (-1 * self) + other
+        return (self * -1.).__add__(other)
 
     def __mul__(self, other):
         err = np.seterr(divide='ignore', invalid='ignore')
@@ -420,15 +438,6 @@ class SparseScatter(object):
     def __rmul__(self, other):
         return self.__mul__(other)
 
-    def __div__(self, other):
-        err = np.seterr(divide='ignore', invalid='ignore')
-        result = _generic_muldiv(self, other, operator.div)
-        np.seterr(**err)
-        return result
-
-    def __rdiv__(self, other):
-        return self.__div__(other)
-
     def __truediv__(self, other):
         err = np.seterr(divide='ignore', invalid='ignore')
         result = _generic_muldiv(self, other, operator.truediv)
@@ -436,11 +445,22 @@ class SparseScatter(object):
         return result
 
     def __rtruediv__(self, other):
-        return self.__div__(other)
+        # Only element-wise division of a dense array by this matrix is
+        # meaningful; dividing a scalar by a sparse matrix is not
+        if isinstance(other, np.ndarray):
+            return SparseScatter(other) / self
+        return NotImplemented
 
     def toarray(self):
-        result = np.empty(self.shape)
-        result[:self.gout_min, :] = 0.
-        result[self.gout_min: self.gout_max + 1, :] = self.data[:, :]
-        result[self.gout_max + 1:, :] = 0.
+        """Return the dense form of this matrix.
+
+        Returns
+        -------
+        numpy.ndarray
+            Dense matrix with shape :attr:`shape`
+
+        """
+        result = np.zeros(self.shape)
+        if self.gout_min >= 0:
+            result[self.gout_min: self.gout_max + 1, :] = self.data
         return result

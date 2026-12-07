@@ -1,3 +1,13 @@
+"""Integration of secondary angle-energy distributions over outgoing energy
+groups and angle at one incoming energy.
+
+:func:`integrate` chooses the method from the kinematics: two-body
+scattering uses the target-at-rest or free-gas kernel; other distributions
+are interpolated to the incoming energy and integrated in the
+center-of-mass or laboratory frame by the compiled classes.
+
+"""
+
 import numpy as np
 
 import openmc.stats
@@ -129,8 +139,20 @@ def integrate(Ein, this, Eouts, scatter_format, cm, awr, freegas_cutoff, kT,
 
 
 def _preprocess_kalbach(this, Ein):
-    """Performs the interpolation and builds the energy and angular
-    distributions for use in the integration routines
+    """Interpolate a Kalbach-Mann distribution to Ein for integration.
+
+    Parameters
+    ----------
+    this : openmc.data.KalbachMann
+        Distribution to prepare
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    ndpp.kalbach.KM
+        Compiled representation of the distribution at Ein
+
     """
 
     # Generate the distribution via interpolation
@@ -140,8 +162,20 @@ def _preprocess_kalbach(this, Ein):
 
 
 def _preprocess_uncorr(this, Ein):
-    """Performs the interpolation and builds the energy and angular
-    distributions for use in the integration routines
+    """Interpolate an uncorrelated distribution to Ein for integration.
+
+    Parameters
+    ----------
+    this : openmc.data.UncorrelatedAngleEnergy
+        Distribution to prepare
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    ndpp.uncorrelated.Uncorrelated
+        Compiled representation of the distribution at Ein
+
     """
 
     # Do not proceed if we have a Discrete angular distribution;
@@ -162,18 +196,21 @@ def _preprocess_uncorr(this, Ein):
 
 
 def _preprocess_corr(this, Ein):
-    """Performs the interpolation and builds the energy and angular
-    distributions for use in the integration routines
-    """
+    """Interpolate a correlated distribution to Ein for integration.
 
-    # Do not proceed if we have a Discrete angular distribution;
-    # This will require a special integration routine which until encountered,
-    # has not been implemented.
-    # This check assumes all angular distributuons within this._mu will be of
-    # the same type
-    if isinstance(this._mu[0], openmc.stats.Discrete):
-        raise NotImplementedError("Integration of a discrete angular "
-                                  "distribution has not been implemented")
+    Parameters
+    ----------
+    this : openmc.data.CorrelatedAngleEnergy
+        Distribution to prepare
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    ndpp.correlated.Correlated
+        Compiled representation of the distribution at Ein
+
+    """
 
     # Generate the distribution via interpolation
     edist, adists = interpolate_corr(this, Ein)
@@ -182,8 +219,20 @@ def _preprocess_corr(this, Ein):
 
 
 def _preprocess_nbody(this, Ein):
-    """Performs the interpolation and builds the energy and angular
-    distributions for use in the integration routines
+    """Build the N-body phase space distribution at Ein for integration.
+
+    Parameters
+    ----------
+    this : openmc.data.NBodyPhaseSpace
+        Distribution to prepare
+    Ein : float
+        Incoming energy in eV
+
+    Returns
+    -------
+    ndpp.nbody.NBody
+        Compiled representation of the distribution at Ein
+
     """
 
     return NBody(this, Ein)
@@ -196,9 +245,37 @@ def _preprocess_nbody(this, Ein):
 
 def integrate_twobody_cm_freegas(this, Ein, Eouts, order, mus, awr, kT, xs,
                                  mus_grid, wgts):
-    """Integrates this distribution at a given incoming energy,
-    over a given lab-frame mu range and given outgoing energy bounds
-    for a target-in-motion.
+    """Integrate two-body elastic scattering from a target in thermal motion
+    (the free-gas kernel) at one incoming energy.
+
+    Parameters
+    ----------
+    this : openmc.data.UncorrelatedAngleEnergy
+        Elastic scattering distribution (center-of-mass angular data)
+    Ein : float
+        Incoming energy in eV
+    Eouts : numpy.ndarray of float
+        Outgoing energy group boundaries in eV
+    order : int or None
+        Legendre order; None for the histogram representation
+    mus : numpy.ndarray of float
+        Lab-frame cosine bin boundaries (histogram representation)
+    awr : float
+        Atomic weight ratio of the target
+    kT : float
+        Target temperature in eV
+    xs : openmc.data.Tabulated1D
+        Elastic cross section, used by the Doppler-broadened kernel
+    mus_grid : numpy.ndarray of float
+        Cosines of the Legendre quadrature
+    wgts : numpy.ndarray of float
+        Weights of the Legendre quadrature
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Integral indexed by [outgoing group, order or angular bin]
+
     """
 
     # Generate the incoming distribution via interpolation
@@ -227,9 +304,31 @@ def integrate_twobody_cm_freegas(this, Ein, Eouts, order, mus, awr, kT, xs,
 
 
 def integrate_twobody_cm_TAR(this, Ein, Eouts, awr, q_value, order, mus):
-    """Integrates this distribution at a given incoming energy,
-    over a given lab-frame mu range and given outgoing energy bounds when a
-    center-of-mass distribution is provided assuming a target-at-rest
+    """Integrate two-body scattering from a target at rest at one incoming
+    energy.
+
+    Parameters
+    ----------
+    this : openmc.data.UncorrelatedAngleEnergy
+        Scattering distribution (center-of-mass angular data)
+    Ein : float
+        Incoming energy in eV
+    Eouts : numpy.ndarray of float
+        Outgoing energy group boundaries in eV
+    awr : float
+        Atomic weight ratio of the target
+    q_value : float
+        Reaction Q-value in eV
+    order : int or None
+        Legendre order; None for the histogram representation
+    mus : numpy.ndarray of float
+        Lab-frame cosine bin boundaries (histogram representation)
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Integral indexed by [outgoing group, order or angular bin]
+
     """
 
     # Generate the incoming distribution via interpolation
@@ -255,8 +354,34 @@ def integrate_twobody_cm_TAR(this, Ein, Eouts, awr, q_value, order, mus):
 
 
 def integrate_generic(this, Ein, Eouts, awr, order, mus, mus_grid, wgts, cm):
-    """Integrates this distribution at a given incoming energy,
-    over a given lab or cm-frame mu range and given outgoing energy bounds.
+    """Integrate a non-two-body distribution at one incoming energy.
+
+    Parameters
+    ----------
+    this : openmc.data.AngleEnergy
+        Distribution to integrate
+    Ein : float
+        Incoming energy in eV
+    Eouts : numpy.ndarray of float
+        Outgoing energy group boundaries in eV
+    awr : float
+        Atomic weight ratio of the target
+    order : int or None
+        Legendre order; None for the histogram representation
+    mus : numpy.ndarray of float
+        Lab-frame cosine bin boundaries (histogram representation)
+    mus_grid : numpy.ndarray of float
+        Cosines of the Legendre quadrature
+    wgts : numpy.ndarray of float
+        Weights of the Legendre quadrature
+    cm : bool
+        Whether the distribution is given in the center-of-mass frame
+
+    Returns
+    -------
+    numpy.ndarray of float
+        Integral indexed by [outgoing group, order or angular bin]
+
     """
 
     # Pre-process to obtain our energy and angle distributions
@@ -271,6 +396,14 @@ def integrate_generic(this, Ein, Eouts, awr, order, mus, mus_grid, wgts, cm):
 
     elif isinstance(this, NBodyPhaseSpace):
         eadist = _preprocess_nbody(this, Ein)
+
+    # Discrete angular distributions are only handled in the lab frame
+    if cm and isinstance(this, CorrelatedAngleEnergy) and \
+            any(isinstance(mu, openmc.stats.Discrete)
+                for mu_Ein in this.mu for mu in mu_Ein):
+        raise NotImplementedError("Integration of a discrete angular "
+                                  "distribution in the center-of-mass frame "
+                                  "has not been implemented")
 
     # Initialize the memory for the result and call our integration routine
     # The specific calls depends on if we are using a Legendre expansion or not

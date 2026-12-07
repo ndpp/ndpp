@@ -1,3 +1,11 @@
+"""Collections of pre-processed nuclides written to one NDPP library file.
+
+An :class:`NdppLibrary` resolves library names through an OpenMC
+``cross_sections.xml`` file, creates an :class:`ndpp.Ndpp` for each one with
+common processing options, and reads and writes the resulting HDF5 library.
+
+"""
+
 from collections.abc import Iterable
 from numbers import Integral, Real
 import os
@@ -94,7 +102,7 @@ class NdppLibrary(object):
     minimum_relative_threshold : float
         The minimum threshold for which outgoing data will be included in the
         output files.
-    ndpps: Iterable of openmc.Ndpp
+    ndpps: Iterable of ndpp.Ndpp
         Pre-processed data relating to the datasets within `libraries`.
 
     """
@@ -320,11 +328,11 @@ class NdppLibrary(object):
         Parameters
         ----------
         name : str
-            Name of openmc.Ndpp object to obtain
+            Name of ndpp.Ndpp object to obtain
 
         Returns
         -------
-        result : openmc.Ndpp or None
+        result : ndpp.Ndpp or None
             Provides the matching NDPP object or None, if not found
 
         """
@@ -347,9 +355,10 @@ class NdppLibrary(object):
         mode : {'w', 'w-', 'x', 'a'}
             Mode that is used to open the HDF5 file.
             This is the second argument to the :class:`h5py.File` constructor.
-        keep_in_memory : logical
-            Whether or not to keep each Ndpp object in RAM after it has been
-            written to disk. Defaults to False to reduce RAM consumption
+        keep_in_memory : bool, optional
+            Whether or not to keep each Ndpp object in memory after it has
+            been written to disk; set to False to reduce memory use. Defaults
+            to True.
 
         """
 
@@ -369,6 +378,8 @@ class NdppLibrary(object):
         f.close()
 
     def process(self):
+        """Compute the pre-processed data for every library in memory."""
+
         for ndpp in self.ndpps:
             print("Evaluating " + ndpp.name)
             ndpp.process()
@@ -405,7 +416,7 @@ class NdppLibrary(object):
 
         Returns
         -------
-        openmc.NDPPLibrary
+        ndpp.NdppLibrary
             Pre-processed nuclear data object.
 
         """
@@ -453,6 +464,32 @@ class NdppLibrary(object):
 
 
 def _open_for_writing(this, path, mode):
+    """Open an NDPP library file and make sure its metadata matches.
+
+    A new file has the library-wide metadata (processing options and group
+    structure) written to it. When appending to an existing file, the
+    metadata already in the file must match that of `this`.
+
+    Parameters
+    ----------
+    this : NdppLibrary
+        Library whose data will be written
+    path : str
+        Path of the HDF5 file
+    mode : {'w', 'w-', 'x', 'a'}
+        Mode used to open the file (see :class:`h5py.File`)
+
+    Returns
+    -------
+    h5py.File
+        The opened file
+
+    Raises
+    ------
+    ValueError
+        If appending to a file that was written with different options
+
+    """
     cv.check_type('path', path, str)
 
     if mode not in ['w', 'w-', 'x', 'a']:
@@ -491,7 +528,8 @@ def _open_for_writing(this, path, mode):
             kTs = f['kTs'][()]
         else:
             kTs = None
-        if kTs != this.kTs:
+        if (kTs is None) != (this.kTs is None) or \
+                (kTs is not None and not np.array_equal(kTs, this.kTs)):
             fail = True
 
         tolerance = f.attrs['tolerance']
@@ -518,9 +556,9 @@ def _open_for_writing(this, path, mode):
             raise ValueError("Cannot append to {} since it was written "
                              "with different parameters".format(path))
     else:
-        f.attrs['filetype'] = np.string_('ndpp')
+        f.attrs['filetype'] = np.bytes_('ndpp')
         f.attrs['version'] = np.array(NDPP_VERSION)
-        f.attrs['cross_sections_xml'] = np.string_(this.cross_sections_xml)
+        f.attrs['cross_sections_xml'] = np.bytes_(this.cross_sections_xml)
         f.create_dataset('group structure', data=this.group_edges)
         if this.kTs is not None:
             f.create_dataset('kTs', data=this.kTs)
@@ -528,13 +566,13 @@ def _open_for_writing(this, path, mode):
         f.attrs['tolerance'] = this.tolerance
         f.attrs['minimum_relative_threshold'] = \
             this.minimum_relative_threshold
-        f.attrs['scatter_format'] = np.string_(this.scatter_format)
+        f.attrs['scatter_format'] = np.bytes_(this.scatter_format)
         f.attrs['order'] = this.order
         if this.freegas_cutoff is None:
             f.attrs['freegas_cutoff'] = -1
         else:
             f.attrs['freegas_cutoff'] = this.freegas_cutoff
-        f.attrs['freegas_method'] = np.string_(this.freegas_method)
+        f.attrs['freegas_method'] = np.bytes_(this.freegas_method)
 
     return f
 
