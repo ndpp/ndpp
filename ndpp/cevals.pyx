@@ -46,7 +46,9 @@ cdef double tabular_eval(double[:] this_x, double[:] this_p, size_t end_x,
     pi = this_p[i]
     pi1 = this_p[i + 1]
 
-    if interpolation == HISTOGRAM:
+    if interpolation == HISTOGRAM or xi1 <= xi:
+        # A zero-width interval (a discontinuity) has nothing to
+        # interpolate; take the lower value rather than divide by zero
         y = pi
     elif interpolation == LINLIN:
         y = pi + (x - xi) / (xi1 - xi) * (pi1 - pi)
@@ -83,7 +85,9 @@ cdef double tabular_eval_w_search_params(double[:] this_x, double[:] this_p,
     pi = this_p[i[0]]
     pi1 = this_p[i[0] + 1]
 
-    if interpolation == HISTOGRAM:
+    if interpolation == HISTOGRAM or xi1 <= xi:
+        # A zero-width interval (a discontinuity) has nothing to
+        # interpolate; take the lower value rather than divide by zero
         y = pi
     elif interpolation == LINLIN:
         y = pi + (x - xi) / (xi1 - xi) * (pi1 - pi)
@@ -127,7 +131,8 @@ cdef double tabulated1d_eval(double[:] this_x, double[:] this_y, size_t end_x,
     yi = this_y[idx]
     yi1 = this_y[idx + 1]
 
-    if interpolation[k] == HISTOGRAM:
+    if interpolation[k] == HISTOGRAM or xi1 <= xi:
+        # Zero-width interval: see tabular_eval
         y = yi
 
     elif interpolation[k] == LINLIN:
@@ -182,7 +187,8 @@ cdef double tabulated1d_eval_w_search_params(double[:] this_x,
     yi = this_y[idx[0]]
     yi1 = this_y[idx[0] + 1]
 
-    if interp_type[0] == HISTOGRAM:
+    if interp_type[0] == HISTOGRAM or xi1 <= xi:
+        # Zero-width interval: see tabular_eval
         y = yi
 
     elif interp_type[0] == LINLIN:
@@ -204,7 +210,8 @@ cdef double fast_tabulated1d_eval(double x, double xi, double xi1, double yi,
                                   double yi1, int interp_type):
     cdef double y
 
-    if interp_type == HISTOGRAM:
+    if interp_type == HISTOGRAM or xi1 <= xi:
+        # Zero-width interval: see tabular_eval
         y = yi
     elif interp_type == LINLIN:
         y = yi + (x - xi) / (xi1 - xi) * (yi1 - yi)

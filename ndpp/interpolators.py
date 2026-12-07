@@ -23,6 +23,34 @@ from .distributions import pdf, energy_domain, tabulate_energy_distribution
 _LIN_TOL = 0.00001
 
 
+# Unit-base points closer than this are the same point up to round-off
+_UNIT_BASE_TOLERANCE = 1e-12
+
+
+def _merge_close(ub_x):
+    """Merge sorted unit-base points that differ only by round-off.
+
+    Mapping two grids to [0, 1] can turn a shared endpoint into two values
+    a few ulps apart (e.g., 1.0 and 0.9999999999999999). Mapped back to
+    outgoing energy they become the same float, leaving an interval of zero
+    width. Of each cluster of close points, the last is kept so that 1 stays
+    the last point.
+
+    Parameters
+    ----------
+    ub_x : numpy.ndarray
+        Sorted, unique unit-base points
+
+    Returns
+    -------
+    numpy.ndarray
+        `ub_x` without the points that are within round-off of the next one
+
+    """
+    keep = np.append(np.diff(ub_x) > _UNIT_BASE_TOLERANCE, True)
+    return ub_x[keep]
+
+
 def interpolate_kalbach(this, Ein):
     """Interpolate a Kalbach-Mann distribution to an incoming energy.
 
@@ -452,7 +480,7 @@ def _interpolate_Tabulated1D(this, that, my_in, this_in, that_in, interp_type):
             inv_dx = 0.
         ub_that_x = inv_dx * (that.x - that.x[0])
 
-        ub_x = np.union1d(ub_this_x, ub_that_x)
+        ub_x = _merge_close(np.union1d(ub_this_x, ub_that_x))
         ub_x_this = this.x[0] + ub_x * this_dx
         ub_x_that = that.x[0] + ub_x * that_dx
 
@@ -740,7 +768,7 @@ def _interpolate_Tabular(this, that, my_in, this_in, that_in, interp_type):
             inv_dx = 0.
         ub_that_x = inv_dx * (that.x - that.x[0])
 
-        ub_x = np.union1d(ub_this_x, ub_that_x)
+        ub_x = _merge_close(np.union1d(ub_this_x, ub_that_x))
         ub_x_this = this.x[0] + ub_x * this_dx
         ub_x_that = that.x[0] + ub_x * that_dx
 

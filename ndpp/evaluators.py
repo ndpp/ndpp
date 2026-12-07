@@ -680,6 +680,14 @@ def do_by_rxn(Ein, awr, rxn, product, this, kT, mu_bins, xs_func,
     if isinstance(xs_func, openmc.data.Tabulated1D) and Ein < xs_func.x[0]:
         return results
 
+    # The result is weighted by the cross section, so where it is zero
+    # (typically exactly at a threshold, where some kinematics, such as
+    # two-body scattering with no center-of-mass speed, are degenerate)
+    # there is nothing to integrate
+    xs = xs_func(Ein)
+    if xs <= 0.:
+        return results
+
     for d, distrib in enumerate(product.distribution):
         if len(product.applicability) > 1:
             applicability = product.applicability[d](Ein)
@@ -696,10 +704,36 @@ def do_by_rxn(Ein, awr, rxn, product, this, kT, mu_bins, xs_func,
             norm_factor = np.sum(unnorm_result[:, 0])
         else:
             norm_factor = np.sum(unnorm_result)
+        # A non-finite result would otherwise fail the positivity check
+        # below and silently drop the reaction at this energy
+        _check_finite(unnorm_result, rxn, Ein)
         if norm_factor > 0.:
             results[:, :] += applicability * unnorm_result / norm_factor
 
-    return results * product.yield_(Ein) * xs_func(Ein)
+    return results * product.yield_(Ein) * xs
+
+
+def _check_finite(result, rxn, Ein):
+    """Raise an error if an integrated distribution is not finite.
+
+    Parameters
+    ----------
+    result : numpy.ndarray
+        Integrated distribution
+    rxn : openmc.data.Reaction
+        Reaction the distribution belongs to, for the error message
+    Ein : float
+        Incoming energy in eV, for the error message
+
+    Raises
+    ------
+    ValueError
+        If any entry of `result` is NaN or infinite
+
+    """
+    if not np.all(np.isfinite(result)):
+        raise ValueError(f'Non-finite result integrating {rxn} at an '
+                         f'incoming energy of {Ein!r} eV')
 
 
 def do_chi(Ein, awr, rxn, this, kT, xs_func, n_delayed):
@@ -760,6 +794,7 @@ def do_chi(Ein, awr, rxn, this, kT, xs_func, n_delayed):
                           rxn.center_of_mass, awr, this.freegas_cutoff,
                           kT, rxn.q_reaction)[:, 0]
             norm_factor = np.sum(unnorm_result)
+            _check_finite(unnorm_result, rxn, Ein)
 
             if norm_factor > 0.:
                 results[:, index] += \

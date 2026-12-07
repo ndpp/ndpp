@@ -123,6 +123,94 @@ cdef class Correlated(EnergyAngle_Cython):
         i = self.nearest_adist(Eout, &f)
         return f * self.adist_eval(i, mu)
 
+    cdef double edist_integral(self, size_t j, double a, double b):
+        """Integrate the outgoing energy PDF over [a, b], which lies within
+        tabulated interval j (between edist_x[j] and edist_x[j + 1]).
+
+        Histogram and linear-linear data are integrated exactly; the
+        logarithmic laws, which are smooth on the interval, use Gauss-Legendre
+        quadrature.
+        """
+        cdef double xi = self.edist_x[j]
+        cdef double xi1 = self.edist_x[j + 1]
+        cdef double pi = self.edist_p[j]
+        cdef double pi1 = self.edist_p[j + 1]
+        cdef double h = b - a
+        cdef double value
+        cdef int q
+
+        if self.edist_interpolation == HISTOGRAM:
+            return pi * h
+        elif self.edist_interpolation == LINLIN:
+            # Trapezoid rule on the linear segment is exact
+            return 0.5 * h * (pi + (a - xi) / (xi1 - xi) * (pi1 - pi) +
+                              pi + (b - xi) / (xi1 - xi) * (pi1 - pi))
+        value = 0.
+        for q in range(_N_QUAD):
+            value += _WEIGHTS[q] * fast_tabulated1d_eval(
+                a + _POINTS[q] * h, xi, xi1, pi, pi1,
+                self.edist_interpolation)
+        return value * h
+
+    cdef void integrate_pieces(self, double[::1] Eouts,
+                               double[:, ::1] adist_values,
+                               double[:, ::1] integral):
+        """Integrate the outgoing energy PDF times each angular
+        distribution's values over each outgoing group.
+
+        OpenMC uses the angular distribution of the tabulated outgoing energy
+        nearest to the sampled one (see :meth:`nearest_adist`), so on each
+        tabulated interval the angular distribution is that of its lower
+        point up to the interval's midpoint and of its upper point above it.
+        Integrating piece by piece over these sub-intervals is therefore
+        exact for histogram and linear-linear outgoing energy data, however
+        finely the data is tabulated within a group (a fixed-point rule over
+        the whole group was not: for thermal S(a,b) tables with hundreds of
+        outgoing energies, it gave mean cosines off by 0.1 at 1e-4 eV).
+
+        Parameters
+        ----------
+        Eouts : numpy.ndarray of float
+            Outgoing energy group boundaries in eV
+        adist_values : numpy.ndarray of float
+            Quantity to integrate for each angular distribution (Legendre
+            moments or cosine bin probabilities), indexed by
+            [distribution, moment or bin]
+        integral : numpy.ndarray of float
+            Result, indexed by [outgoing group, moment or bin]; added to
+
+        """
+        cdef size_t n = self.edist_x.shape[0]
+        cdef size_t j, m
+        cdef int g
+        cdef double lo, hi, a, b, mid, w
+
+        for g in range(Eouts.shape[0] - 1):
+            lo = max(Eouts[g], self.Eout_min)
+            hi = min(Eouts[g + 1], self.Eout_max)
+            if hi <= lo:
+                continue
+
+            # First tabulated interval that overlaps the group
+            j = bisect(self.edist_x, lo, lo=0, hi=n)
+            j = j - 1 if j > 0 else 0
+            while j < n - 1 and self.edist_x[j] < hi:
+                a = max(self.edist_x[j], lo)
+                b = min(self.edist_x[j + 1], hi)
+                if b > a:
+                    mid = 0.5 * (self.edist_x[j] + self.edist_x[j + 1])
+                    # Lower half: angular distribution of point j
+                    if a < mid:
+                        w = self.edist_integral(j, a, min(b, mid))
+                        for m in range(<size_t>integral.shape[1]):
+                            integral[g, m] += w * adist_values[j, m]
+                    # Upper half: angular distribution of point j + 1
+                    if b > mid:
+                        w = self.edist_integral(j, max(a, mid), b)
+                        for m in range(<size_t>integral.shape[1]):
+                            integral[g, m] += w * adist_values[j + 1, m]
+                j += 1
+
     cpdef integrate_lab_legendre(self, double[::1] Eouts, int order,
                                  double[::1] mus_grid, double[:, ::1] wgts):
         """Integrate this lab-frame distribution over each outgoing energy
@@ -147,55 +235,32 @@ cdef class Correlated(EnergyAngle_Cython):
 
         """
 
-        cdef int g, eo, l, p
         cdef size_t i, k
-        cdef double Eout_hi, Eout_lo, dE, Eout, value, f
+        cdef int l, p
+        cdef double value
+        cdef size_t n_adists = self.adists_type.shape[0]
         cdef np.ndarray[np.double_t, ndim=2] integral
-        cdef np.ndarray[np.double_t, ndim=1] grid
+        cdef np.ndarray[np.double_t, ndim=2] moments
 
         integral = np.zeros((Eouts.shape[0] - 1, order + 1))
-        grid = np.empty(integral.shape[1])
 
-        for g in range(Eouts.shape[0] - 1):
-            Eout_lo = Eouts[g]
-            Eout_hi = Eouts[g + 1]
+        # Legendre moments of each angular distribution
+        moments = np.zeros((n_adists, order + 1))
+        for i in range(n_adists):
+            if self.adists_type[i] == _ADIST_TYPE_DISCRETE:
+                # The moments of discrete cosines are sums over the points:
+                # sum_k p_k P_l(mu_k)
+                for k in range(<size_t>self.adists_dim[i]):
+                    for l in range(order + 1):
+                        moments[i, l] += self.adists_p[i, k] * \
+                            eval_legendre(l, self.adists_x[i, k])
+            else:
+                for p in range(mus_grid.shape[0]):
+                    value = self.adist_eval(i, mus_grid[p])
+                    for l in range(order + 1):
+                        moments[i, l] += value * wgts[p, l]
 
-            # Skip groups below the possible outgoing energies
-            if Eout_hi < self.Eout_min:
-                continue
-            # If our group is above the max energy then we are all done
-            if Eout_lo > self.Eout_max:
-                break
-
-            Eout_lo = max(self.Eout_min, Eout_lo)
-            Eout_hi = min(self.Eout_max, Eout_hi)
-
-            dE = (Eout_hi - Eout_lo) / (_N_EOUT_DOUBLE - 1.)
-
-            for eo in range(_N_EOUT):
-                Eout = Eout_lo + ((<double>eo) * dE)
-                i = self.nearest_adist(Eout, &f)
-
-                for l in range(grid.shape[0]):
-                    grid[l] = 0.
-                if self.adists_type[i] == _ADIST_TYPE_DISCRETE:
-                    # The moments of discrete cosines are sums over the
-                    # points: sum_k p_k P_l(mu_k)
-                    for k in range(<size_t>self.adists_dim[i]):
-                        for l in range(grid.shape[0]):
-                            grid[l] += self.adists_p[i, k] * \
-                                eval_legendre(l, self.adists_x[i, k])
-                else:
-                    for p in range(mus_grid.shape[0]):
-                        value = self.adist_eval(i, mus_grid[p])
-                        for l in range(grid.shape[0]):
-                            grid[l] += value * wgts[p, l]
-
-                for l in range(integral.shape[1]):
-                    integral[g, l] += _SIMPSON_WEIGHTS[eo] * f * grid[l]
-            for l in range(integral.shape[1]):
-                integral[g, l] *= dE
-
+        self.integrate_pieces(Eouts, moments, integral)
         return integral
 
     cpdef integrate_lab_histogram(self, double[::1] Eouts, double[::1] mus):
@@ -216,59 +281,36 @@ cdef class Correlated(EnergyAngle_Cython):
 
         """
 
-        cdef int g, eo, l, p
         cdef size_t i, k
-        cdef double Eout_hi, Eout_lo, dE, Eout, dmu, u, value, f, mu_k
+        cdef int l, p
+        cdef double dmu, u, value, mu_k
+        cdef size_t n_adists = self.adists_type.shape[0]
+        cdef int n_bins = mus.shape[0] - 1
         cdef np.ndarray[np.double_t, ndim=2] integral
-        cdef np.ndarray[np.double_t, ndim=1] grid
+        cdef np.ndarray[np.double_t, ndim=2] bins
 
-        integral = np.zeros((Eouts.shape[0] - 1, mus.shape[0] - 1))
-        grid = np.empty(integral.shape[1])
+        integral = np.zeros((Eouts.shape[0] - 1, n_bins))
 
-        for g in range(Eouts.shape[0] - 1):
-            Eout_lo = Eouts[g]
-            Eout_hi = Eouts[g + 1]
+        # Probability of each cosine bin for each angular distribution
+        bins = np.zeros((n_adists, n_bins))
+        for i in range(n_adists):
+            if self.adists_type[i] == _ADIST_TYPE_DISCRETE:
+                # Put each discrete cosine's probability in its bin; a cosine
+                # on the upper boundary goes in the last bin
+                for k in range(<size_t>self.adists_dim[i]):
+                    mu_k = self.adists_x[i, k]
+                    if mu_k < mus[0] or mu_k > mus[n_bins]:
+                        continue
+                    l = min(<int>bisect(mus, mu_k) - 1, n_bins - 1)
+                    bins[i, l] += self.adists_p[i, k]
+            else:
+                for l in range(n_bins):
+                    value = 0.
+                    dmu = mus[l + 1] - mus[l]
+                    for p in range(_N_QUAD):
+                        u = _POINTS[p] * dmu + mus[l]
+                        value += _WEIGHTS[p] * self.adist_eval(i, u)
+                    bins[i, l] = value * dmu
 
-            # Skip groups below the possible outgoing energies
-            if Eout_hi < self.Eout_min:
-                continue
-            # If our group is above the max energy then we are all done
-            if Eout_lo > self.Eout_max:
-                break
-
-            Eout_lo = max(self.Eout_min, Eout_lo)
-            Eout_hi = min(self.Eout_max, Eout_hi)
-
-            dE = (Eout_hi - Eout_lo) / (_N_EOUT_DOUBLE - 1.)
-
-            for eo in range(_N_EOUT):
-                Eout = Eout_lo + ((<double>eo) * dE)
-                i = self.nearest_adist(Eout, &f)
-
-                if self.adists_type[i] == _ADIST_TYPE_DISCRETE:
-                    # Put each discrete cosine's probability in its bin; a
-                    # cosine on the upper boundary goes in the last bin
-                    for l in range(grid.shape[0]):
-                        grid[l] = 0.
-                    for k in range(<size_t>self.adists_dim[i]):
-                        mu_k = self.adists_x[i, k]
-                        if mu_k < mus[0] or mu_k > mus[mus.shape[0] - 1]:
-                            continue
-                        l = min(<int>bisect(mus, mu_k) - 1,
-                                <int>grid.shape[0] - 1)
-                        grid[l] += self.adists_p[i, k]
-                else:
-                    for l in range(mus.shape[0] - 1):
-                        value = 0.
-                        dmu = mus[l + 1] - mus[l]
-                        for p in range(_N_QUAD):
-                            u = _POINTS[p] * dmu + mus[l]
-                            value += _WEIGHTS[p] * self.adist_eval(i, u)
-                        grid[l] = value * dmu
-
-                for l in range(integral.shape[1]):
-                    integral[g, l] += _SIMPSON_WEIGHTS[eo] * f * grid[l]
-            for l in range(integral.shape[1]):
-                integral[g, l] *= dE
-
+        self.integrate_pieces(Eouts, bins, integral)
         return integral

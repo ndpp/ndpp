@@ -487,3 +487,60 @@ def test_chi_hdf5_round_trip():
         flats[2:], shape)
     for ei in range(3):
         assert np.array_equal(result[ei, :, :], dense[ei])
+
+
+def test_unit_base_merges_round_off_points():
+    # Mapping grids to [0, 1] can give a shared endpoint as two values an
+    # ulp apart; kept, they map back to the same outgoing energy and leave a
+    # zero-width interval
+    from ndpp.interpolators import _merge_close
+    ub_x = np.array([0., 0.5, np.nextafter(1., 0.), 1.])
+    assert np.array_equal(_merge_close(ub_x), [0., 0.5, 1.])
+
+
+def test_kalbach_zero_width_interval():
+    # A Kalbach-Mann table whose last interval has zero width (a duplicated
+    # last point) must evaluate and integrate to finite values everywhere,
+    # including at the top outgoing energy
+    from ndpp.kalbach import KM
+    x = np.array([0., 1., 2., 2.])
+    slope = openmc.data.Tabulated1D(x, [0.5, 0.6, 0.7, 0.7])
+    precompound = openmc.data.Tabulated1D(x, [0.1, 0.2, 0.3, 0.3])
+    edist = _tabular(x, [0.5, 0.5, 0.5, 0.5])
+    km = KM(slope, precompound, edist)
+    for Eout in (0., 0.5, 1.5, np.nextafter(2., 0.), 2.):
+        for mu in (-1., 0., 1.):
+            assert np.isfinite(km(mu, Eout))
+    # At the top point, a = 0.7 and r = 0.3
+    a, r = 0.7, 0.3
+    expected = 0.5 * 0.5 * a / np.sinh(a) * (np.cosh(a * 0.4) +
+                                             r * np.sinh(a * 0.4))
+    assert km(0.4, 2.) == pytest.approx(expected)
+
+
+def test_correlated_finely_tabulated_outgoing_energy():
+    # With many tabulated outgoing energies in one group (as in thermal
+    # S(a,b) tables), each point's angular distribution applies to its half
+    # of the neighboring intervals; a fixed-point rule over the group aliases
+    # badly here, while the piecewise integration is exact
+    from ndpp.correlated import Correlated
+    n = 601
+    x = np.linspace(0., 1., n)
+    eout = _tabular(x, np.ones(n))
+    mu_points = np.where(np.arange(n) % 2 == 0, 0.5, -0.5)
+    adists = [openmc.stats.Discrete([m], [1.]) for m in mu_points]
+    dist = Correlated(adists, eout)
+    from ndpp.ndpp import initialize_quadrature
+    mus_grid, wgts = initialize_quadrature(1)
+    result = dist.integrate_lab_legendre(np.array([0., 0.37, 1.]), 1,
+                                         mus_grid, wgts)
+
+    # Reference: point j owns [x_j - h/2, x_j + h/2] within [0, 1]
+    h = x[1] - x[0]
+    lo = np.clip(x - 0.5 * h, 0., 1.)
+    hi = np.clip(x + 0.5 * h, 0., 1.)
+    ref = np.zeros((2, 2))
+    for g, (a, b) in enumerate([(0., 0.37), (0.37, 1.)]):
+        width = np.clip(np.minimum(hi, b) - np.maximum(lo, a), 0., None)
+        ref[g] = [width.sum(), (width * mu_points).sum()]
+    assert np.allclose(result, ref, rtol=0., atol=1e-13)

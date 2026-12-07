@@ -76,10 +76,19 @@ cdef class KM(EnergyAngle_Cython):
         if a == 0.:
             return 0.
         else:
-            r = fast_tabulated1d_eval(Eout, self.slope_x[idx],
-                                      self.slope_x[idx + 1],
-                                      self.precompound_y[idx],
-                                      self.precompound_y[idx + 1], interp_type)
+            # The precompound factor is tabulated on the slope's grid, so
+            # reuse the interval found above. At the top point (idx is the
+            # last index) or on a zero-width interval there is nothing to
+            # interpolate between: take the tabulated value.
+            if (idx + 1 >= <size_t>self.slope_x.shape[0] or
+                    self.slope_x[idx + 1] <= self.slope_x[idx]):
+                r = self.precompound_y[idx]
+            else:
+                r = fast_tabulated1d_eval(Eout, self.slope_x[idx],
+                                          self.slope_x[idx + 1],
+                                          self.precompound_y[idx],
+                                          self.precompound_y[idx + 1],
+                                          interp_type)
 
             f_Eout = tabular_eval(self.edist_x, self.edist_p,
                                   self.edist_x.shape[0] - 1,

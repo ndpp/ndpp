@@ -1,0 +1,342 @@
+diff -ruN a/openmc/ndpp/cevals.pyx b/openmc/ndpp/cevals.pyx
+--- a/openmc/ndpp/cevals.pyx	2026-12-07 22:21:11.890945560 +0000
++++ b/openmc/ndpp/cevals.pyx	2026-12-07 22:21:11.908597060 +0000
+@@ -35,7 +35,7 @@
+     pi = this_p[i]
+     pi1 = this_p[i + 1]
+ 
+-    if interpolation == HISTOGRAM:
++    if interpolation == HISTOGRAM or xi1 <= xi:  # FIX: zero-width interval
+         y = pi
+     elif interpolation == LINLIN:
+         y = pi + (x - xi) / (xi1 - xi) * (pi1 - pi)
+@@ -72,7 +72,7 @@
+     pi = this_p[i[0]]
+     pi1 = this_p[i[0] + 1]
+ 
+-    if interpolation == HISTOGRAM:
++    if interpolation == HISTOGRAM or xi1 <= xi:  # FIX: zero-width interval
+         y = pi
+     elif interpolation == LINLIN:
+         y = pi + (x - xi) / (xi1 - xi) * (pi1 - pi)
+@@ -116,7 +116,7 @@
+     yi = this_y[idx]
+     yi1 = this_y[idx + 1]
+ 
+-    if interpolation[k] == HISTOGRAM:
++    if interpolation[k] == HISTOGRAM or xi1 <= xi:  # FIX: zero-width interval
+         y = yi
+ 
+     elif interpolation[k] == LINLIN:
+@@ -170,7 +170,7 @@
+     yi = this_y[idx[0]]
+     yi1 = this_y[idx[0] + 1]
+ 
+-    if interp_type[0] == HISTOGRAM:
++    if interp_type[0] == HISTOGRAM or xi1 <= xi:  # FIX: zero-width interval
+         y = yi
+ 
+     elif interp_type[0] == LINLIN:
+@@ -192,7 +192,7 @@
+                                   double yi1, int interp_type):
+     cdef double y
+ 
+-    if interp_type == HISTOGRAM:
++    if interp_type == HISTOGRAM or xi1 <= xi:  # FIX: zero-width interval
+         y = yi
+     elif interp_type == LINLIN:
+         y = yi + (x - xi) / (xi1 - xi) * (yi1 - yi)
+diff -ruN a/openmc/ndpp/correlated.pxd b/openmc/ndpp/correlated.pxd
+--- a/openmc/ndpp/correlated.pxd	2026-12-07 22:21:11.890964949 +0000
++++ b/openmc/ndpp/correlated.pxd	2026-12-07 22:21:11.911487338 +0000
+@@ -11,6 +11,7 @@
+ from .cconstants cimport *
+ from .cevals cimport *
+ from .energyangledist cimport EnergyAngle_Cython
++from scipy.special.cython_special cimport eval_legendre
+ 
+ cdef class Correlated(EnergyAngle_Cython):
+     """ Class to contain the data and methods for a correlated distribution;
+@@ -22,6 +23,13 @@
+ 
+     cdef double eval(self, double mu, double Eout)
+ 
++    cdef double adist_g(self, size_t i, double mu)
++
++    cdef double edist_integral(self, size_t j, double a, double b)
++
++    cdef void integrate_pieces(self, double[::1] Eouts, double[:, ::1] vals,
++                               double[:, ::1] integral)
++
+     cpdef integrate_lab_legendre(self, double[::1] Eouts, int order,
+                                  double[::1] mus_grid, double[:, ::1] wgts)
+ 
+diff -ruN a/openmc/ndpp/correlated.pyx b/openmc/ndpp/correlated.pyx
+--- a/openmc/ndpp/correlated.pyx	2026-12-07 22:21:11.890975660 +0000
++++ b/openmc/ndpp/correlated.pyx	2026-12-07 22:21:11.914245448 +0000
+@@ -107,98 +107,116 @@
+ 
+         return f * g
+ 
++    cdef double adist_g(self, size_t i, double mu):
++        # Angular part of eval for angular distribution i
++        cdef int max_x = self.adists_dim[i] - 1
++        if self.adists_type[i] == _ADIST_TYPE_TABULAR:
++            return tabular_eval(self.adists_x[i, :], self.adists_p[i, :],
++                                max_x, LINLIN, mu)
++        elif self.adists_type[i] == _ADIST_TYPE_UNIFORM:
++            return 0.5
++        return 0.
++
++    cdef double edist_integral(self, size_t j, double a, double b):
++        # Integral of the outgoing energy PDF over [a, b] within interval j
++        cdef double xi = self.edist_x[j]
++        cdef double xi1 = self.edist_x[j + 1]
++        cdef double pi = self.edist_p[j]
++        cdef double pi1 = self.edist_p[j + 1]
++        cdef double h = b - a
++        cdef double value = 0.
++        cdef int q
++        if self.edist_interpolation == HISTOGRAM:
++            return pi * h
++        elif self.edist_interpolation == LINLIN:
++            return 0.5 * h * (pi + (a - xi) / (xi1 - xi) * (pi1 - pi) +
++                              pi + (b - xi) / (xi1 - xi) * (pi1 - pi))
++        for q in range(_N_QUAD):
++            value += _WEIGHTS[q] * fast_tabulated1d_eval(
++                a + _POINTS[q] * h, xi, xi1, pi, pi1,
++                self.edist_interpolation)
++        return value * h
++
++    cdef void integrate_pieces(self, double[::1] Eouts, double[:, ::1] vals,
++                               double[:, ::1] integral):
++        # FIX: integrate piecewise over the tabulated outgoing energies, split
++        # at interval midpoints where the nearest angular distribution
++        # changes, instead of a fixed 202-point rule over each group
++        cdef size_t n = self.edist_x.shape[0]
++        cdef size_t j, m
++        cdef int g
++        cdef double lo, hi, a, b, mid, w
++        for g in range(Eouts.shape[0] - 1):
++            lo = max(Eouts[g], self.Eout_min)
++            hi = min(Eouts[g + 1], self.Eout_max)
++            if hi <= lo:
++                continue
++            j = bisect(self.edist_x, lo, 0, n)
++            j = j - 1 if j > 0 else 0
++            while j < n - 1 and self.edist_x[j] < hi:
++                a = max(self.edist_x[j], lo)
++                b = min(self.edist_x[j + 1], hi)
++                if b > a:
++                    mid = 0.5 * (self.edist_x[j] + self.edist_x[j + 1])
++                    if a < mid:
++                        w = self.edist_integral(j, a, min(b, mid))
++                        for m in range(<size_t>integral.shape[1]):
++                            integral[g, m] += w * vals[j, m]
++                    if b > mid:
++                        w = self.edist_integral(j, max(a, mid), b)
++                        for m in range(<size_t>integral.shape[1]):
++                            integral[g, m] += w * vals[j + 1, m]
++                j += 1
++
+     cpdef integrate_lab_legendre(self, double[::1] Eouts, int order,
+                                  double[::1] mus_grid, double[:, ::1] wgts):
+-        """Routine to integrate this distribution represented as a lab-frame
+-        and expanded via Legendre polynomials
+-        """
+-
+-        cdef int g, eo, l, p
+-        cdef double Eout_hi, Eout_lo
+-        cdef double mu_l_min, dE, Eout, dmu, u, value
++        cdef size_t i, k
++        cdef int l, p
++        cdef double value
++        cdef size_t n_adists = self.adists_type.shape[0]
+         cdef np.ndarray[np.double_t, ndim=2] integral
+-        cdef np.ndarray[np.double_t, ndim=1] grid
+-
++        cdef np.ndarray[np.double_t, ndim=2] moments
+         integral = np.zeros((Eouts.shape[0] - 1, order + 1))
+-        grid = np.empty(integral.shape[1])
+-
+-        for g in range(Eouts.shape[0] - 1):
+-            Eout_lo = Eouts[g]
+-            Eout_hi = Eouts[g + 1]
+-
+-            # If our group is below the possible outgoing energies, just skip it
+-            if Eout_hi < self.Eout_min:
+-                continue
+-            # If our group is above the max energy then we are all done
+-            if Eout_lo > self.Eout_max:
+-                break
+-
+-            Eout_lo = max(self.Eout_min, Eout_lo)
+-            Eout_hi = min(self.Eout_max, Eout_hi)
+-
+-            dE = (Eout_hi - Eout_lo) / (_N_EOUT_DOUBLE - 1.)
+-
+-            for eo in range(_N_EOUT):
+-                Eout = Eout_lo + ((<double>eo) * dE)
+-
+-                for l in range(grid.shape[0]):
+-                    grid[l] = 0.
++        moments = np.zeros((n_adists, order + 1))
++        for i in range(n_adists):
++            if self.adists_type[i] == _ADIST_TYPE_DISCRETE:
++                for k in range(<size_t>self.adists_dim[i]):
++                    for l in range(order + 1):
++                        moments[i, l] += self.adists_p[i, k] * \
++                            eval_legendre(l, self.adists_x[i, k])
++            else:
+                 for p in range(mus_grid.shape[0]):
+-                    value = self.eval(mus_grid[p], Eout)
+-                    for l in range(grid.shape[0]):
+-                        grid[l] += value * wgts[p, l]  # FIX: was '='
+-
+-                for l in range(integral.shape[1]):
+-                    integral[g, l] += _SIMPSON_WEIGHTS[eo] * grid[l]
+-            for l in range(integral.shape[1]):
+-                integral[g, l] *= dE
+-
++                    value = self.adist_g(i, mus_grid[p])
++                    for l in range(order + 1):
++                        moments[i, l] += value * wgts[p, l]
++        self.integrate_pieces(Eouts, moments, integral)
+         return integral
+ 
+     cpdef integrate_lab_histogram(self, double[::1] Eouts, double[::1] mus):
+-        """Routine to integrate this distribution represented as a lab-frame
+-        and expanded in the histogram bins defined by mus
+-        """
+-
+-        cdef int g, eo, l, p
+-        cdef double Eout_hi, Eout_lo
+-        cdef double mu_l_min, dE, Eout, dmu, u, value
++        cdef size_t i, k
++        cdef int l, p
++        cdef double dmu, u, value, mu_k
++        cdef size_t n_adists = self.adists_type.shape[0]
++        cdef int n_bins = mus.shape[0] - 1
+         cdef np.ndarray[np.double_t, ndim=2] integral
+-        cdef np.ndarray[np.double_t, ndim=1] grid
+-
+-        integral = np.zeros((Eouts.shape[0] - 1, mus.shape[0] - 1))
+-        grid = np.empty(integral.shape[1])
+-
+-        for g in range(Eouts.shape[0] - 1):
+-            Eout_lo = Eouts[g]
+-            Eout_hi = Eouts[g + 1]
+-
+-            # If our group is below the possible outgoing energies, just skip it
+-            if Eout_hi < self.Eout_min:
+-                continue
+-            # If our group is above the max energy then we are all done
+-            if Eout_lo > self.Eout_max:
+-                break
+-
+-            Eout_lo = max(self.Eout_min, Eout_lo)
+-            Eout_hi = min(self.Eout_max, Eout_hi)
+-
+-            dE = (Eout_hi - Eout_lo) / (_N_EOUT_DOUBLE - 1.)
+-
+-            for eo in range(_N_EOUT):
+-                Eout = Eout_lo + ((<double>eo) * dE)
+-
+-                for l in range(mus.shape[0] - 1):
++        cdef np.ndarray[np.double_t, ndim=2] bins
++        integral = np.zeros((Eouts.shape[0] - 1, n_bins))
++        bins = np.zeros((n_adists, n_bins))
++        for i in range(n_adists):
++            if self.adists_type[i] == _ADIST_TYPE_DISCRETE:
++                for k in range(<size_t>self.adists_dim[i]):
++                    mu_k = self.adists_x[i, k]
++                    if mu_k < mus[0] or mu_k > mus[n_bins]:
++                        continue
++                    l = min(<int>bisect(mus, mu_k) - 1, n_bins - 1)
++                    bins[i, l] += self.adists_p[i, k]
++            else:
++                for l in range(n_bins):
+                     value = 0.
+                     dmu = mus[l + 1] - mus[l]
+                     for p in range(_N_QUAD):
+                         u = _POINTS[p] * dmu + mus[l]
+-                        value += _WEIGHTS[p] * self.eval(u, Eout)
+-                    grid[l] = value * dmu
+-
+-                for l in range(integral.shape[1]):
+-                    integral[g, l] += _SIMPSON_WEIGHTS[eo] * grid[l]
+-            for l in range(integral.shape[1]):
+-                integral[g, l] *= dE
+-
++                        value += _WEIGHTS[p] * self.adist_g(i, u)
++                    bins[i, l] = value * dmu
++        self.integrate_pieces(Eouts, bins, integral)
+         return integral
+diff -ruN a/openmc/ndpp/interpolators.py b/openmc/ndpp/interpolators.py
+--- a/openmc/ndpp/interpolators.py	2026-12-07 22:21:11.891501872 +0000
++++ b/openmc/ndpp/interpolators.py	2026-12-07 22:21:11.940332535 +0000
+@@ -12,6 +12,13 @@
+ _LIN_TOL = 0.00001
+ 
+ 
++
++def _merge_close(ub_x):
++    # FIX: merge unit-base points that differ only by round-off, which
++    # otherwise map back to zero-width outgoing energy intervals
++    keep = np.append(np.diff(ub_x) > 1e-12, True)
++    return ub_x[keep]
++
+ def interpolate_kalbach(this, Ein):
+     """Interpolates the data an openmc.data.KalbachMann object and returns
+     the outgoing energy PDF, precompound and slope factors as a function of the
+@@ -415,7 +422,7 @@
+             inv_dx = 0.
+         ub_that_x = inv_dx * (that._x - that._x[0])
+ 
+-        ub_x = np.union1d(ub_this_x, ub_that_x)
++        ub_x = _merge_close(np.union1d(ub_this_x, ub_that_x))  # FIX
+         ub_x_this = this._x[0] + ub_x * this_dx
+         ub_x_that = that._x[0] + ub_x * that_dx
+ 
+@@ -501,7 +508,7 @@
+             inv_dx = 0.
+         ub_that_x = inv_dx * (that._x - that._x[0])
+ 
+-        ub_x = np.union1d(ub_this_x, ub_that_x)
++        ub_x = _merge_close(np.union1d(ub_this_x, ub_that_x))  # FIX
+ 
+         # Get our interpolant
+         f = (my_in - this_in) / (that_in - this_in)
+@@ -608,7 +615,7 @@
+             inv_dx = 0.
+         ub_that_x = inv_dx * (that._x - that._x[0])
+ 
+-        ub_x = np.union1d(ub_this_x, ub_that_x)
++        ub_x = _merge_close(np.union1d(ub_this_x, ub_that_x))  # FIX
+         ub_x_this = this._x[0] + ub_x * this_dx
+         ub_x_that = that._x[0] + ub_x * that_dx
+ 
+diff -ruN a/openmc/ndpp/kalbach.pyx b/openmc/ndpp/kalbach.pyx
+--- a/openmc/ndpp/kalbach.pyx	2026-12-07 22:21:11.891673118 +0000
++++ b/openmc/ndpp/kalbach.pyx	2026-12-07 22:21:11.946186757 +0000
+@@ -56,10 +56,16 @@
+         if a == 0.:
+             return 0.
+         else:
+-            r = fast_tabulated1d_eval(Eout, self.slope_x[idx],
+-                                      self.slope_x[idx + 1],
+-                                      self.precompound_y[idx],
+-                                      self.precompound_y[idx + 1], interp_type)
++            # FIX: no read past the end or 0/0 on a zero-width interval
++            if (idx + 1 >= <size_t>self.slope_x.shape[0] or
++                    self.slope_x[idx + 1] <= self.slope_x[idx]):
++                r = self.precompound_y[idx]
++            else:
++                r = fast_tabulated1d_eval(Eout, self.slope_x[idx],
++                                          self.slope_x[idx + 1],
++                                          self.precompound_y[idx],
++                                          self.precompound_y[idx + 1],
++                                          interp_type)
+ 
+             f_Eout = tabular_eval(self.edist_x, self.edist_p,
+                                   self.edist_x.shape[0] - 1,

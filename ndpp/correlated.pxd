@@ -28,6 +28,12 @@ cdef class Correlated(EnergyAngle_Cython):
 
     cdef double eval(self, double mu, double Eout)
 
+    cdef double edist_integral(self, size_t j, double a, double b)
+
+    cdef void integrate_pieces(self, double[::1] Eouts,
+                               double[:, ::1] adist_values,
+                               double[:, ::1] integral)
+
     cpdef integrate_lab_legendre(self, double[::1] Eouts, int order,
                                  double[::1] mus_grid, double[:, ::1] wgts)
 

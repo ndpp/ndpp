@@ -17,7 +17,7 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
 
 ## Why pyndpp is patched
 
-`pyndpp_patches/` holds four patches against that commit (apply with
+`pyndpp_patches/` holds five patches against that commit (apply with
 `patch -p1` in a checkout of the branch):
 
 1. `01-run-as-is.diff`: the minimum needed for pyndpp to run at all on these
@@ -92,6 +92,21 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
      its center-of-mass value (it now splits the range where the lab cosine
      crosses a bin edge).
 
+5. `05-exact-correlated-and-zero-width.diff`: bugs found comparing real
+   nuclides (ENDF/B-VII.1 O-16, U-235, H-1, H in H2O) across the codes:
+   - correlated data (including continuous thermal S(α,β)) was integrated
+     with a fixed 202-point rule over each outgoing group; with hundreds of
+     tabulated outgoing energies per group it aliased the nearest-point
+     angular distributions, giving thermal mean cosines off by 0.1 at
+     1e-4 eV. It is now integrated exactly, piece by piece between the
+     tabulated outgoing energies and their midpoints;
+   - unit-base interpolation could produce two outgoing energies an ulp
+     apart that became one, leaving a zero-width interval; with Kalbach-Mann
+     data this gave NaN (0/0), and the precompound factor was read past the
+     end of its table at the top outgoing energy. NaN results silently
+     dropped the whole reaction at that incoming energy (about 1 in 200
+     energies for U-235 MT 17 and 91) and made results vary from run to run.
+
 The generator also replaces the 2018 Boltzmann constant (CODATA 2014) with the
 current one (CODATA 2018) so temperature-dependent results are comparable.
 
@@ -112,6 +127,7 @@ patch -p1 < .../tests/reference/pyndpp_patches/01-run-as-is.diff
 patch -p1 < .../tests/reference/pyndpp_patches/02-bug-fixes.diff
 patch -p1 < .../tests/reference/pyndpp_patches/03-accurate-free-gas.diff
 patch -p1 < .../tests/reference/pyndpp_patches/04-review-fixes.diff
+patch -p1 < .../tests/reference/pyndpp_patches/05-exact-correlated-and-zero-width.diff
 ../pyndpp-env/bin/python setup.py build_ext --inplace
 
 cd .../tests/reference
