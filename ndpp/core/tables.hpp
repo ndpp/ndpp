@@ -13,6 +13,7 @@
 #include "common.hpp"
 #include "distributions.hpp"
 #include "interp.hpp"
+#include "twobody_tar.hpp"
 #include "unitbase.hpp"
 
 namespace ndpp {
@@ -360,6 +361,57 @@ struct UncorrelatedTable {
     }
     d.Eout_min = d.edist.x[0];
     d.Eout_max = d.edist.x[d.edist.n - 1];
+    return d;
+  }
+};
+
+//==============================================================================
+// Two-body scattering from a target at rest
+//==============================================================================
+
+// Two-body scattering (elastic or discrete level inelastic) with tabular or
+// uniform center-of-mass cosine densities at a set of incoming energies, or
+// none (n_energy == 0) for isotropic scattering
+struct TwoBodyTARTable {
+  const double* energy;
+  std::size_t n_energy;
+  TabularSet adist;
+  double awr;
+  double q_value;
+
+  // Number of doubles of workspace that at() needs
+  NDPP_HD std::size_t workspace_size() const
+  {
+    return 3 * (n_energy > 0 ? max_pair_size(adist.offset, n_energy) : 2);
+  }
+
+  // The distribution at incoming energy Ein (integrate_twobody_cm_TAR). Its
+  // arrays point into work, which needs workspace_size() doubles and must
+  // outlive the returned view.
+  NDPP_HD TwoBodyTAR at(double Ein, double* work) const
+  {
+    const std::size_t na =
+      n_energy > 0 ? max_pair_size(adist.offset, n_energy) : 2;
+    double* ax = work;
+    double* ap = ax + na;
+    double* scratch = ap + na;
+
+    TwoBodyTAR d;
+    if (n_energy > 0) {
+      const std::size_t j = energy_interval(energy, n_energy, Ein);
+      const Tabular lo = adist[j];
+      const std::size_t n = interpolate_tabular_unit_base(lo, adist[j + 1],
+        interpolation_factor(Ein, energy[j], energy[j + 1]), ax, ap, scratch);
+      d.adist = {ax, ap, n, lo.interpolation};
+    } else {
+      ax[0] = -1.;
+      ax[1] = 1.;
+      ap[0] = 0.5;
+      ap[1] = 0.5;
+      d.adist = {ax, ap, 2, HISTOGRAM};
+    }
+    d.awr = awr;
+    d.R = awr * std::sqrt((1. + q_value * (awr + 1.) / (awr * Ein)));
     return d;
   }
 };

@@ -959,6 +959,58 @@ private:
   ndpp::UncorrelatedTable d_ {};
 };
 
+// Two-body target-at-rest scattering at every tabulated incoming energy
+class TwoBodyTARTable {
+public:
+  TwoBodyTARTable(const Array1D& energy, const OwnedTabularSet& adist,
+    double awr, double q_value)
+    : energy_(to_vector(energy)), adist_(adist)
+  {
+    if (energy_.size() == 1 || adist_.size() != energy_.size())
+      throw std::invalid_argument("cosine tables need at least two incoming "
+                                  "energies and a table for each (or none "
+                                  "for isotropic scattering)");
+    d_.energy = energy_.data();
+    d_.n_energy = energy_.size();
+    d_.adist = adist_.view();
+    d_.awr = awr;
+    d_.q_value = q_value;
+  }
+
+  TwoBodyTARTable(const TwoBodyTARTable&) = delete;
+  TwoBodyTARTable& operator=(const TwoBodyTARTable&) = delete;
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, int order) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    const ndpp::TwoBodyTAR d = d_.at(Ein, work.data());
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    d.integrate_legendre(Ein, Eouts.data(), n, order, out.data());
+    return out;
+  }
+
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, const Array1D& mus) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    const ndpp::TwoBodyTAR d = d_.at(Ein, work.data());
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> points(ndpp::TwoBodyTAR::max_points(n_mus));
+    d.integrate_histogram(
+      Ein, Eouts.data(), n, ptr_or_null(mus), n_mus, out.data(), points.data());
+    return out;
+  }
+
+private:
+  std::vector<double> energy_;
+  OwnedTabularSet adist_;
+  ndpp::TwoBodyTARTable d_ {};
+};
+
 } // namespace
 
 //==============================================================================
@@ -1126,5 +1178,13 @@ NB_MODULE(_core, m)
     .def("integrate_lab_legendre", &UncorrelatedTable::integrate_lab_legendre,
       "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
     .def("integrate_lab_histogram", &UncorrelatedTable::integrate_lab_histogram,
+      "Ein"_a, "Eouts"_a, "mus"_a);
+
+  nb::class_<TwoBodyTARTable>(m, "TwoBodyTARTable")
+    .def(nb::init<const Array1D&, const OwnedTabularSet&, double, double>(),
+      "energy"_a, "adist"_a, "awr"_a, "q_value"_a)
+    .def("integrate_cm_legendre", &TwoBodyTARTable::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "order"_a)
+    .def("integrate_cm_histogram", &TwoBodyTARTable::integrate_cm_histogram,
       "Ein"_a, "Eouts"_a, "mus"_a);
 }

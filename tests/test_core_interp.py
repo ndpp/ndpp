@@ -12,6 +12,10 @@ from ndpp.distributions import interpolation_code
 from ndpp.interpolators import _interpolate_Tabular, _interpolate_Tabulated1D
 
 
+def _i64(a):
+    return np.asarray(a, dtype=np.int64)
+
+
 def _random_grid(rng, n, lo, hi, discontinuity):
     x = np.sort(rng.uniform(lo, hi, n))
     x[0], x[-1] = lo, hi
@@ -85,10 +89,9 @@ def test_tabulated1d_unit_base():
         ref = _interpolate_Tabulated1D(lo, hi, e, e_lo, e_hi, 'unit-base')
 
         f = (e - e_lo) / (e_hi - e_lo)
-        i64 = lambda a: np.asarray(a, dtype=np.int64)
         x, y = _core.interpolate_tabulated1d_unit_base(
-            _core.Tabulated1D(x1, y1, i64(bp1), i64(it1)),
-            _core.Tabulated1D(x2, y2, i64(bp2), i64(it2)), f)
+            _core.Tabulated1D(x1, y1, _i64(bp1), _i64(it1)),
+            _core.Tabulated1D(x2, y2, _i64(bp2), _i64(it2)), f)
         np.testing.assert_array_equal(x, ref.x)
         np.testing.assert_array_equal(y, ref.y)
 
@@ -96,8 +99,6 @@ def test_tabulated1d_unit_base():
 def test_kalbach_mann_table_matches_python():
     """The C++ Kalbach-Mann table gives the integrals of the Python
     interpolation followed by the single-energy C++ integration."""
-    import sys, os
-    sys.path.insert(0, os.path.dirname(__file__))
     from synthetic import CASES
     from ndpp.integrators import _preprocess_kalbach
     from ndpp.tables import compiled_table
@@ -141,8 +142,8 @@ def _random_correlated(rng, kind):
                 m = int(rng.integers(1, 5))
                 xs = np.sort(rng.choice(np.linspace(-1., 1., 9), m,
                                         replace=False))
-                tables.append(openmc.stats.Discrete(xs, rng.uniform(0.1, 1.,
-                                                                     m)))
+                ps = rng.uniform(0.1, 1., m)
+                tables.append(openmc.stats.Discrete(xs, ps))
             elif kind == 'uniform':
                 tables.append(openmc.stats.Uniform(-1., 1.))
             else:
@@ -246,3 +247,48 @@ def test_uncorrelated_table_matches_python(angle, energy_interp):
             np.testing.assert_array_equal(
                 table.integrate_cm_histogram(Ein, Eouts, 15.9, mus),
                 ref.integrate_cm_histogram(Ein, Eouts, 15.9, mus))
+
+
+@pytest.mark.parametrize('angle', ['isotropic', 'tabular', 'uniform'])
+@pytest.mark.parametrize('q_value', [0., -2.5e6])
+def test_twobody_tar_table_matches_python(angle, q_value):
+    """The C++ two-body table gives the integrals of the Python
+    interpolation followed by the single-energy C++ integration."""
+    from ndpp.interpolators import interpolate_distribution
+    from ndpp.twobody_tar import TwoBody_TAR
+    from ndpp.tables import compiled_twobody_table
+
+    rng = np.random.default_rng(9)
+    awr = 15.86
+    Eouts = np.array([1e-5, 1e2, 1e4, 1e5, 5e5, 1e6, 3e6, 2e7])
+    mus = np.linspace(-1., 1., 5)
+    if angle == 'isotropic':
+        adist = None
+    else:
+        a_energy = np.array([3e6, 5e6, 8e6, 2e7])
+        tables = []
+        for _ in a_energy:
+            if angle == 'uniform':
+                tables.append(openmc.stats.Uniform(-1., 1.))
+            else:
+                m = int(rng.integers(2, 12))
+                xs = np.sort(rng.uniform(-1., 1., m))
+                xs[0], xs[-1] = -1., 1.
+                tables.append(openmc.stats.Tabular(
+                    xs, rng.uniform(0.1, 1., m), 'linear-linear'))
+        adist = openmc.data.AngleDistribution(a_energy, tables)
+    dist = openmc.data.UncorrelatedAngleEnergy(adist)
+    table = compiled_twobody_table(dist, awr, q_value)
+    assert table is not None
+    for Ein in rng.uniform(3e6, 2e7, 10):
+        if adist is not None:
+            a = interpolate_distribution(adist, Ein)
+        else:
+            a = openmc.stats.Tabular([-1., 1.], [0.5, 0.5], 'histogram')
+        ref = TwoBody_TAR(a, Ein, awr, q_value)
+        np.testing.assert_array_equal(
+            table.integrate_cm_legendre(Ein, Eouts, 3),
+            ref.integrate_cm_legendre(Ein, Eouts, 3))
+        np.testing.assert_array_equal(
+            table.integrate_cm_histogram(Ein, Eouts, mus),
+            ref.integrate_cm_histogram(Ein, Eouts, mus))

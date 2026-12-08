@@ -21,7 +21,7 @@ from .kalbach import KM
 from .nbody import NBody
 from .twobody_tar import TwoBody_TAR
 from .twobody_fgk import TwoBody_FGK, freegas_uses_cxs
-from .tables import compiled_table
+from .tables import compiled_table, compiled_twobody_table
 from .freegas_sab import freegas_legendre, freegas_histogram, \
     MAX_BINS as _FREEGAS_MAX_BINS
 
@@ -363,6 +363,13 @@ def integrate_twobody_cm_TAR(this, Ein, Eouts, awr, q_value, order, mus):
         Integral indexed by [outgoing group, order or angular bin]
 
     """
+
+    # Tabular or uniform cosine data is interpolated and integrated in C++
+    table = compiled_twobody_table(this, awr, q_value)
+    if table is not None:
+        if order is not None:
+            return table.integrate_cm_legendre(Ein, Eouts, order)
+        return table.integrate_cm_histogram(Ein, Eouts, mus)
 
     # Generate the incoming distribution via interpolation
     if this.angle:

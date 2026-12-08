@@ -23,8 +23,9 @@ from . import _core
 from .distributions import interpolation_code
 
 
-# Converted tables, by id() of the openmc.data object; a weak reference to
-# the object guards against reuse of the id after it is deleted
+# Converted tables, by id() of the openmc.data object (with the parameters of
+# the conversion for two-body tables); a weak reference to the object guards
+# against reuse of the id after it is deleted
 _CACHE = {}
 
 
@@ -190,21 +191,54 @@ def uncorrelated_table(dist):
     histogram = bool(len(edist.interpolation) == 1 and
                      edist.interpolation[0] == 1)
 
-    if dist.angle:
-        mus = [_as_mu_table(mu) for mu in dist.angle.mu]
-        if len(mus) < 2 or any(mu is None or type(mu) is not
-                               openmc.stats.Tabular for mu in mus):
-            return None
-        angle_energy = np.ascontiguousarray(dist.angle.energy,
-                                            dtype=np.float64)
-        adist = tabular_set(mus)
-    else:
-        angle_energy = np.zeros(0)
-        adist = _core.TabularSet(np.zeros(1, dtype=np.uint64), np.zeros(0),
-                                 np.zeros(0), np.zeros(0, dtype=np.int32))
+    tables = _angle_tables(dist.angle)
+    if tables is None:
+        return None
+    angle_energy, adist = tables
     return _core.UncorrelatedTable(
         np.ascontiguousarray(edist.energy, dtype=np.float64),
         tabular_set(edist.energy_out), histogram, angle_energy, adist)
+
+
+def _angle_tables(angle):
+    """Cosine tables of an AngleDistribution as (energy, TabularSet), with
+    no tables for isotropic scattering, or None if they are not all tabular
+    or uniform."""
+    if not angle:
+        return np.zeros(0), _core.TabularSet(
+            np.zeros(1, dtype=np.uint64), np.zeros(0), np.zeros(0),
+            np.zeros(0, dtype=np.int32))
+    mus = [_as_mu_table(mu) for mu in angle.mu]
+    if len(mus) < 2 or any(mu is None or type(mu) is not openmc.stats.Tabular
+                           for mu in mus):
+        return None
+    return np.ascontiguousarray(angle.energy, dtype=np.float64), \
+        tabular_set(mus)
+
+
+def twobody_tar_table(dist, awr, q_value):
+    """Convert two-body scattering data to the C++ core.
+
+    Parameters
+    ----------
+    dist : openmc.data.UncorrelatedAngleEnergy
+        Two-body distribution (center-of-mass cosine data only)
+    awr : float
+        Atomic weight ratio of the target
+    q_value : float
+        Reaction Q-value in eV
+
+    Returns
+    -------
+    ndpp._core.TwoBodyTARTable or None
+        The distribution, or None if its cosine tables are not all tabular or
+        uniform
+
+    """
+    tables = _angle_tables(dist.angle)
+    if tables is None:
+        return None
+    return _core.TwoBodyTARTable(*tables, float(awr), float(q_value))
 
 
 def compiled_table(dist):
@@ -236,6 +270,36 @@ def compiled_table(dist):
     else:
         table = None
 
+    return _store(key, dist, table)
+
+
+def compiled_twobody_table(dist, awr, q_value):
+    """C++ two-body table of a distribution, converted on first use.
+
+    Parameters
+    ----------
+    dist : openmc.data.UncorrelatedAngleEnergy
+        Two-body distribution
+    awr : float
+        Atomic weight ratio of the target
+    q_value : float
+        Reaction Q-value in eV
+
+    Returns
+    -------
+    ndpp._core.TwoBodyTARTable or None
+        The table, or None if the distribution has no C++ table
+
+    """
+    key = (id(dist), float(awr), float(q_value))
+    entry = _CACHE.get(key)
+    if entry is not None and entry[0]() is dist:
+        return entry[1]
+    return _store(key, dist, twobody_tar_table(dist, awr, q_value))
+
+
+def _store(key, dist, table):
+    """Cache the table of a distribution and return it."""
     # Drop entries of deleted distributions before adding this one
     for k in [k for k, (ref, _) in _CACHE.items() if ref() is None]:
         del _CACHE[k]
