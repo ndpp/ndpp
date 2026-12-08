@@ -7,9 +7,10 @@
 namespace ndpp {
 
 // Like Python's bisect.bisect_right on a[lo:hi]
-template <class T>
-NDPP_HD inline std::size_t bisect(const T* a, T x, std::size_t lo,
-                                  std::size_t hi) {
+template<class T>
+NDPP_HD inline std::size_t bisect(
+  const T* a, T x, std::size_t lo, std::size_t hi)
+{
   while (lo < hi) {
     std::size_t mid = (lo + hi) / 2;
     if (x < a[mid]) {
@@ -24,8 +25,9 @@ NDPP_HD inline std::size_t bisect(const T* a, T x, std::size_t lo,
 // Interpolate between (xi, yi) and (xi1, yi1) with an interpolation law. A
 // zero-width interval (a discontinuity) has nothing to interpolate: the lower
 // value is returned rather than dividing by zero.
-NDPP_HD inline double interpolate(double x, double xi, double xi1, double yi,
-                                  double yi1, int law) {
+NDPP_HD inline double interpolate(
+  double x, double xi, double xi1, double yi, double yi1, int law)
+{
   if (law == HISTOGRAM || xi1 <= xi) {
     return yi;
   } else if (law == LINLIN) {
@@ -35,15 +37,17 @@ NDPP_HD inline double interpolate(double x, double xi, double xi1, double yi,
   } else if (law == LOGLIN) {
     return yi * std::exp((x - xi) / (xi1 - xi) * std::log(yi1 / yi));
   }
-  return yi * std::exp(std::log(x / xi) / std::log(xi1 / xi) *
-                       std::log(yi1 / yi));
+  return yi *
+         std::exp(std::log(x / xi) / std::log(xi1 / xi) * std::log(yi1 / yi));
 }
 
 // Probability of a discrete distribution at x (zero unless x is a point)
-NDPP_HD inline double discrete_eval(const double* xs, const double* ps,
-                                    std::size_t end_x, double x) {
+NDPP_HD inline double discrete_eval(
+  const double* xs, const double* ps, std::size_t end_x, double x)
+{
   for (std::size_t i = 0; i <= end_x; ++i) {
-    if (x == xs[i]) return ps[i];
+    if (x == xs[i])
+      return ps[i];
   }
   return 0.;
 }
@@ -51,8 +55,8 @@ NDPP_HD inline double discrete_eval(const double* xs, const double* ps,
 // Density of a tabular distribution with points 0..end_x at x; also sets
 // *i to the interval found (0 outside the data, end_x at the top point)
 NDPP_HD inline double tabular_eval(const double* xs, const double* ps,
-                                   std::size_t end_x, int law, double x,
-                                   std::size_t* i) {
+  std::size_t end_x, int law, double x, std::size_t* i)
+{
   if (x < xs[0] || x > xs[end_x]) {
     *i = 0;
     return 0.;
@@ -68,21 +72,24 @@ NDPP_HD inline double tabular_eval(const double* xs, const double* ps,
   return interpolate(x, xs[*i], xs[*i + 1], ps[*i], ps[*i + 1], law);
 }
 
-NDPP_HD inline double tabular_eval(const double* xs, const double* ps,
-                                   std::size_t end_x, int law, double x) {
+NDPP_HD inline double tabular_eval(
+  const double* xs, const double* ps, std::size_t end_x, int law, double x)
+{
   std::size_t i;
   return tabular_eval(xs, ps, end_x, law, x, &i);
 }
 
-NDPP_HD inline double tabular_eval(const Tabular& t, double x) {
+NDPP_HD inline double tabular_eval(const Tabular& t, double x)
+{
   return tabular_eval(t.x, t.p, t.n - 1, t.interpolation, x);
 }
 
 // Value of a tabulated function at x (extrapolated from the end intervals
 // outside its range); also sets *idx to the interval and *law to its
 // interpolation law
-NDPP_HD inline double tabulated1d_eval(const Tabulated1D& f, double x,
-                                       std::size_t* idx, int* law) {
+NDPP_HD inline double tabulated1d_eval(
+  const Tabulated1D& f, double x, std::size_t* idx, int* law)
+{
   const std::size_t end_x = f.n - 1;
   if (f.x[0] - 1e-14 <= x && x <= f.x[0] + 1e-14) {
     *idx = 0;
@@ -100,16 +107,23 @@ NDPP_HD inline double tabulated1d_eval(const Tabulated1D& f, double x,
   } else {
     *idx = bisect(f.x, x, 0, end_x + 1) - 1;
   }
+  // The breakpoints are the 1-based indices of the last point of each
+  // region (as in openmc.data.Tabulated1D), so interval idx, which ends at
+  // the 1-based point idx + 2, lies in the first region whose breakpoint is
+  // past idx + 1
   std::size_t k = 0;
   if (f.n_regions != 1) {
-    k = bisect(f.breakpoints, static_cast<long>(*idx), 0, f.n_regions) - 1;
+    k = bisect(f.breakpoints, static_cast<long>(*idx) + 1, 0, f.n_regions);
+    if (k > f.n_regions - 1)
+      k = f.n_regions - 1;
   }
   *law = static_cast<int>(f.interpolation[k]);
-  return interpolate(x, f.x[*idx], f.x[*idx + 1], f.y[*idx], f.y[*idx + 1],
-                     *law);
+  return interpolate(
+    x, f.x[*idx], f.x[*idx + 1], f.y[*idx], f.y[*idx + 1], *law);
 }
 
-NDPP_HD inline double tabulated1d_eval(const Tabulated1D& f, double x) {
+NDPP_HD inline double tabulated1d_eval(const Tabulated1D& f, double x)
+{
   std::size_t idx;
   int law;
   return tabulated1d_eval(f, x, &idx, &law);
@@ -119,52 +133,59 @@ NDPP_HD inline double tabulated1d_eval(const Tabulated1D& f, double x) {
 // ndpp.distributions._tabular_pdf (zero outside the data; the last
 // interval's law at the top point; a zero-width interval gives its lower
 // value; non-finite results of the logarithmic laws become zero)
-NDPP_HD inline double tabular_pdf(const Tabular& t, double x) {
-  if (!(x >= t.x[0] && x <= t.x[t.n - 1])) return 0.;
+NDPP_HD inline double tabular_pdf(const Tabular& t, double x)
+{
+  if (!(x >= t.x[0] && x <= t.x[t.n - 1]))
+    return 0.;
   std::size_t i = bisect(t.x, x, 0, t.n);
   i = i == 0 ? 0 : i - 1;
-  if (i > t.n - 2) i = t.n - 2;
+  if (i > t.n - 2)
+    i = t.n - 2;
   const double x0 = t.x[i], x1 = t.x[i + 1], p0 = t.p[i], p1 = t.p[i + 1];
   double y;
   switch (t.interpolation) {
-    case HISTOGRAM:
-      return p0;
-    case LINLIN:
-      y = p0 + (x1 > x0 ? (x - x0) / (x1 - x0) : 0.) * (p1 - p0);
-      break;
-    case LINLOG:
-      y = p0 + (x1 > x0 ? std::log(x / x0) / std::log(x1 / x0) : 0.) *
-                   (p1 - p0);
-      break;
-    case LOGLIN:
-      y = p0 * std::exp((x1 > x0 ? (x - x0) / (x1 - x0) : 0.) *
-                        std::log(p1 / p0));
-      break;
-    default:
-      y = p0 * std::exp((x1 > x0 ? std::log(x / x0) / std::log(x1 / x0) : 0.) *
-                        std::log(p1 / p0));
+  case HISTOGRAM:
+    return p0;
+  case LINLIN:
+    y = p0 + (x1 > x0 ? (x - x0) / (x1 - x0) : 0.) * (p1 - p0);
+    break;
+  case LINLOG:
+    y = p0 + (x1 > x0 ? std::log(x / x0) / std::log(x1 / x0) : 0.) * (p1 - p0);
+    break;
+  case LOGLIN:
+    y =
+      p0 * std::exp((x1 > x0 ? (x - x0) / (x1 - x0) : 0.) * std::log(p1 / p0));
+    break;
+  default:
+    y = p0 * std::exp((x1 > x0 ? std::log(x / x0) / std::log(x1 / x0) : 0.) *
+                      std::log(p1 / p0));
   }
-  if (std::isnan(y)) return 0.;
-  if (std::isinf(y)) return y > 0 ? 1.7976931348623157e308 : -1.7976931348623157e308;
+  if (std::isnan(y))
+    return 0.;
+  if (std::isinf(y))
+    return y > 0 ? 1.7976931348623157e308 : -1.7976931348623157e308;
   return y;
 }
 
 // Integral of a tabular density over [lo, hi], as
 // ndpp.distributions.integrate: histogram and linear-linear laws exactly,
 // logarithmic laws with 8-point Gauss-Legendre quadrature per interval
-NDPP_HD inline double tabular_integral(const Tabular& t, double lo,
-                                       double hi) {
-  if (hi <= lo) return 0.;
+NDPP_HD inline double tabular_integral(const Tabular& t, double lo, double hi)
+{
+  if (hi <= lo)
+    return 0.;
   lo = dmax(lo, t.x[0]);
   hi = dmin(hi, t.x[t.n - 1]);
-  if (hi <= lo) return 0.;
+  if (hi <= lo)
+    return 0.;
 
   double total = 0.;
   double a = lo;
   std::size_t j = 0;
   // Walk the interval edges: lo, the points strictly inside, then hi
   while (true) {
-    while (j < t.n && !(t.x[j] > a && t.x[j] > lo)) ++j;
+    while (j < t.n && !(t.x[j] > a && t.x[j] > lo))
+      ++j;
     double b = (j < t.n && t.x[j] < hi) ? t.x[j] : hi;
     if (t.interpolation == HISTOGRAM) {
       total += tabular_pdf(t, a) * (b - a);
@@ -176,10 +197,11 @@ NDPP_HD inline double tabular_integral(const Tabular& t, double lo,
         total += half * GL8_W[q] * tabular_pdf(t, mid + half * GL8_X[q]);
       }
     }
-    if (b >= hi) break;
+    if (b >= hi)
+      break;
     a = b;
   }
   return total;
 }
 
-}  // namespace ndpp
+} // namespace ndpp

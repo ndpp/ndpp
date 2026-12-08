@@ -10,17 +10,16 @@ namespace ndpp {
 // Status of brentq and fminbound
 enum OptimizeStatus : int {
   OPT_CONVERGED = 0,
-  OPT_SIGN_ERROR = -1,     // brentq: f(a) and f(b) have the same sign
-  OPT_NOT_CONVERGED = -2,  // the iteration limit was reached
-  OPT_NAN = -3             // fminbound: a NaN was encountered
+  OPT_SIGN_ERROR = -1,    // brentq: f(a) and f(b) have the same sign
+  OPT_NOT_CONVERGED = -2, // the iteration limit was reached
+  OPT_NAN = -3            // fminbound: a NaN was encountered
 };
 
 // Root of f in [xa, xb] by Brent's method (scipy/optimize/Zeros/brentq.c)
-template <class F>
+template<class F>
 NDPP_HD inline double brentq(const F& f, double xa, double xb, int* status,
-                             double xtol = 2e-12,
-                             double rtol = 8.881784197001252e-16,
-                             int iter = 100) {
+  double xtol = 2e-12, double rtol = 8.881784197001252e-16, int iter = 100)
+{
   double xpre = xa, xcur = xb;
   double xblk = 0., fpre, fcur, fblk = 0., spre = 0., scur = 0., sbis;
   double delta, stry, dpre, dblk;
@@ -28,8 +27,10 @@ NDPP_HD inline double brentq(const F& f, double xa, double xb, int* status,
   fpre = f(xpre);
   fcur = f(xcur);
   *status = OPT_CONVERGED;
-  if (fpre == 0) return xpre;
-  if (fcur == 0) return xcur;
+  if (fpre == 0)
+    return xpre;
+  if (fcur == 0)
+    return xcur;
   if (std::signbit(fpre) == std::signbit(fcur)) {
     *status = OPT_SIGN_ERROR;
     return 0.;
@@ -52,7 +53,8 @@ NDPP_HD inline double brentq(const F& f, double xa, double xb, int* status,
 
     delta = (xtol + rtol * std::fabs(xcur)) / 2;
     sbis = (xblk - xcur) / 2;
-    if (fcur == 0 || std::fabs(sbis) < delta) return xcur;
+    if (fcur == 0 || std::fabs(sbis) < delta)
+      return xcur;
 
     if (std::fabs(spre) > delta && std::fabs(fcur) < std::fabs(fpre)) {
       if (xpre == xblk) {
@@ -62,8 +64,8 @@ NDPP_HD inline double brentq(const F& f, double xa, double xb, int* status,
         // extrapolate
         dpre = (fpre - fcur) / (xpre - xcur);
         dblk = (fblk - fcur) / (xblk - xcur);
-        stry = -fcur * (fblk * dblk - fpre * dpre) /
-               (dblk * dpre * (fblk - fpre));
+        stry =
+          -fcur * (fblk * dblk - fpre * dpre) / (dblk * dpre * (fblk - fpre));
       }
       if (2 * std::fabs(stry) <
           dmin(std::fabs(spre), 3 * std::fabs(sbis) - delta)) {
@@ -97,10 +99,10 @@ NDPP_HD inline double brentq(const F& f, double xa, double xb, int* status,
 // Bounded minimization of f on [x1, x2] by Brent's method
 // (scipy.optimize._optimize._minimize_scalar_bounded); returns the abscissa
 // and sets *fmin to the function value there
-template <class F>
-NDPP_HD inline double fminbound(const F& f, double x1, double x2,
-                                double* fmin, int* status,
-                                double xatol = 1e-5, int maxfun = 500) {
+template<class F>
+NDPP_HD inline double fminbound(const F& f, double x1, double x2, double* fmin,
+  int* status, double xatol = 1e-5, int maxfun = 500)
+{
   const double sqrt_eps = std::sqrt(2.2e-16);
   const double golden_mean = 0.5 * (3.0 - std::sqrt(5.0));
   double a = x1, b = x2;
@@ -127,7 +129,8 @@ NDPP_HD inline double fminbound(const F& f, double x1, double x2,
       double q = (xf - fulc) * (fx - fnfc);
       double p = (xf - fulc) * q - (xf - nfc) * r;
       q = 2.0 * (q - r);
-      if (q > 0.0) p = -p;
+      if (q > 0.0)
+        p = -p;
       q = std::fabs(q);
       r = e;
       e = rat;
@@ -195,9 +198,10 @@ NDPP_HD inline double fminbound(const F& f, double x1, double x2,
       break;
     }
   }
-  if (std::isnan(xf) || std::isnan(fx) || std::isnan(fu)) *status = OPT_NAN;
+  if (std::isnan(xf) || std::isnan(fx) || std::isnan(fu))
+    *status = OPT_NAN;
   *fmin = fx;
   return xf;
 }
 
-}  // namespace ndpp
+} // namespace ndpp

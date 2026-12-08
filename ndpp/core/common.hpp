@@ -30,7 +30,11 @@ enum Interpolation : int {
 };
 
 // Types of tabulated angular distributions
-enum AngleType : int { ADIST_TABULAR = 0, ADIST_UNIFORM = 1, ADIST_DISCRETE = 2 };
+enum AngleType : int {
+  ADIST_TABULAR = 0,
+  ADIST_UNIFORM = 1,
+  ADIST_DISCRETE = 2
+};
 
 // numpy.pi
 inline constexpr double PI = 3.141592653589793;
@@ -44,14 +48,23 @@ inline constexpr int N_EOUT = 202;
 
 // Weight of point i of the composite Simpson's 3/8 rule (without the 3/8 h
 // factor, which callers apply as dE)
-NDPP_HD inline double simpson_weight(int i) {
-  if (i == 0 || i == N_EOUT - 1) return 0.375;
-  if (i % 3 == 0) return 0.375 * 2.;
+NDPP_HD inline double simpson_weight(int i)
+{
+  if (i == 0 || i == N_EOUT - 1)
+    return 0.375;
+  if (i % 3 == 0)
+    return 0.375 * 2.;
   return 0.375 * 3.;
 }
 
-NDPP_HD inline double dmax(double a, double b) { return a > b ? a : b; }
-NDPP_HD inline double dmin(double a, double b) { return a < b ? a : b; }
+NDPP_HD inline double dmax(double a, double b)
+{
+  return a > b ? a : b;
+}
+NDPP_HD inline double dmin(double a, double b)
+{
+  return a < b ? a : b;
+}
 
 // A tabulated probability density (openmc.stats.Tabular): n points with one
 // interpolation law
@@ -72,4 +85,4 @@ struct Tabulated1D {
   std::size_t n_regions;
 };
 
-}  // namespace ndpp
+} // namespace ndpp

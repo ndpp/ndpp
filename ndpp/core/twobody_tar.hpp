@@ -20,7 +20,8 @@ struct TwoBodyTAR {
   double R;
 
   // Lab cosine of a center-of-mass cosine
-  NDPP_HD double to_lab(double w) const {
+  NDPP_HD double to_lab(double w) const
+  {
     if (R < 1.) {
       if (w < -R) {
         // Avoid non-physical results for w in [-1, -R) by assuming a linear
@@ -31,7 +32,8 @@ struct TwoBodyTAR {
       }
     } else if (R == 1.) {
       // There is a division by zero at w = -1
-      if (w == -1.) return -1.;
+      if (w == -1.)
+        return -1.;
     }
     return (1. + R * w) / std::sqrt(1. + R * R + 2. * R * w);
   }
@@ -39,8 +41,9 @@ struct TwoBodyTAR {
   NDPP_HD double adist_eval(double w) const { return tabular_eval(adist, w); }
 
   // Range of center-of-mass cosines mapping into the group [Elo, Ehi]
-  NDPP_HD void w_range(double Ein, double Elo, double Ehi, double* wlo,
-                       double* whi) const {
+  NDPP_HD void w_range(
+    double Ein, double Elo, double Ehi, double* wlo, double* whi) const
+  {
     const double Ein_1pR2 = Ein * (1. + R * R);
     const double onep_awr2 = (1. + awr) * (1. + awr);
     const double inv_2REin = 0.5 / (R * Ein);
@@ -50,8 +53,9 @@ struct TwoBodyTAR {
 
   // Legendre moments over each outgoing group; out holds
   // (n_edges - 1) x (order + 1) values, zeroed by the caller
-  NDPP_HD void integrate_legendre(double Ein, const double* Eouts, int n_edges,
-                                  int order, double* out) const {
+  NDPP_HD void integrate_legendre(
+    double Ein, const double* Eouts, int n_edges, int order, double* out) const
+  {
     const int n = order + 1;
     for (int g = 0; g < n_edges - 1; ++g) {
       double wlo, whi;
@@ -82,13 +86,14 @@ struct TwoBodyTAR {
   // Lab cosine bin integrals over each outgoing group; out holds
   // (n_edges - 1) x (n_mus - 1) values, zeroed by the caller. points is
   // scratch space for max_points(n_mus) values.
-  NDPP_HD static int max_points(int n_mus) {
+  NDPP_HD static int max_points(int n_mus)
+  {
     return 2 + N_SCAN * (n_mus > 2 ? n_mus - 2 : 0);
   }
 
-  NDPP_HD void integrate_histogram(double Ein, const double* Eouts,
-                                   int n_edges, const double* mus, int n_mus,
-                                   double* out, double* points) const {
+  NDPP_HD void integrate_histogram(double Ein, const double* Eouts, int n_edges,
+    const double* mus, int n_mus, double* out, double* points) const
+  {
     for (int g = 0; g < n_edges - 1; ++g) {
       double wlo, whi;
       w_range(Ein, Eouts[g], Eouts[g + 1], &wlo, &whi);
@@ -123,8 +128,10 @@ struct TwoBodyTAR {
   // mapping need not be monotonic), and each piece is integrated with
   // Gauss-Legendre quadrature into the bin holding its lab cosines.
   NDPP_HD void bin_cm_range(double wlo, double whi, const double* mus,
-                            int n_mus, double* row, double* points) const {
-    if (whi <= wlo) return;
+    int n_mus, double* row, double* points) const
+  {
+    if (whi <= wlo)
+      return;
     int n_points = 0;
     points[n_points++] = wlo;
     points[n_points++] = whi;
@@ -165,10 +172,12 @@ struct TwoBodyTAR {
       const double w0 = points[k];
       const double w1 = points[k + 1];
       const double h = w1 - w0;
-      if (h <= 0.) continue;
+      if (h <= 0.)
+        continue;
       const double u = to_lab(0.5 * (w0 + w1));
       int b = 0;
-      while (b < n_mus - 2 && u >= mus[b + 1]) ++b;
+      while (b < n_mus - 2 && u >= mus[b + 1])
+        ++b;
       double value = 0.;
       for (int p = 0; p < N_QUAD; ++p) {
         value += GL20_W[p] * adist_eval(GL20_X[p] * h + w0);
@@ -178,4 +187,4 @@ struct TwoBodyTAR {
   }
 };
 
-}  // namespace ndpp
+} // namespace ndpp

@@ -34,12 +34,12 @@ namespace {
 //==============================================================================
 
 // A read-only, C-contiguous 1D or 2D NumPy array of doubles (or integers)
-using Array1D = nb::ndarray<const double, nb::ndim<1>, nb::c_contig,
-  nb::device::cpu>;
-using Array2D = nb::ndarray<const double, nb::ndim<2>, nb::c_contig,
-  nb::device::cpu>;
-using IntArray1D = nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig,
-  nb::device::cpu>;
+using Array1D =
+  nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Array2D =
+  nb::ndarray<const double, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using IntArray1D =
+  nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 // A NumPy array that owns its data
 using OutArray = nb::ndarray<nb::numpy, double>;
@@ -59,7 +59,8 @@ std::vector<long> to_long_vector(const IntArray1D& a)
 OutArray zeros(std::size_t rows, std::size_t cols)
 {
   auto* data = new double[rows * cols]();
-  nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  nb::capsule owner(
+    data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
   return OutArray(data, {rows, cols}, owner);
 }
 
@@ -67,7 +68,8 @@ OutArray zeros(std::size_t rows, std::size_t cols)
 OutArray zeros(std::size_t n)
 {
   auto* data = new double[n]();
-  nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  nb::capsule owner(
+    data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
   return OutArray(data, {n}, owner);
 }
 
@@ -147,8 +149,8 @@ struct OwnedTabulated1D {
 //==============================================================================
 
 template<class D>
-OutArray cm_legendre(const D& d, double Ein, const Array1D& Eouts, double awr,
-  int order)
+OutArray cm_legendre(
+  const D& d, double Ein, const Array1D& Eouts, double awr, int order)
 {
   if (order < 0)
     throw std::invalid_argument("order must be non-negative");
@@ -161,8 +163,8 @@ OutArray cm_legendre(const D& d, double Ein, const Array1D& Eouts, double awr,
 }
 
 template<class D>
-OutArray cm_histogram(const D& d, double Ein, const Array1D& Eouts, double awr,
-  const Array1D& mus)
+OutArray cm_histogram(
+  const D& d, double Ein, const Array1D& Eouts, double awr, const Array1D& mus)
 {
   int n = n_edges_checked(Eouts);
   int n_mus = static_cast<int>(mus.shape(0));
@@ -170,8 +172,8 @@ OutArray cm_histogram(const D& d, double Ein, const Array1D& Eouts, double awr,
     throw std::invalid_argument("at least two cosine bin edges needed");
   auto out = zeros(n - 1, n_mus - 1);
   std::vector<double> y(n_mus - 1);
-  ndpp::integrate_cm_histogram(d, Ein, Eouts.data(), n, awr, mus.data(),
-    n_mus, out.data(), y.data());
+  ndpp::integrate_cm_histogram(
+    d, Ein, Eouts.data(), n, awr, mus.data(), n_mus, out.data(), y.data());
   return out;
 }
 
@@ -199,8 +201,8 @@ public:
     return cm_legendre(d_, Ein, Eouts, awr, order);
   }
 
-  OutArray integrate_cm_histogram(double Ein, const Array1D& Eouts,
-    double awr, const Array1D& mus) const
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
   {
     return cm_histogram(d_, Ein, Eouts, awr, mus);
   }
@@ -211,9 +213,8 @@ public:
     int n = n_edges_checked(Eouts);
     auto out = zeros(n - 1, order + 1);
     std::vector<double> moments(order + 1);
-    d_.angle_moments(ptr_or_null(mus_grid),
-      static_cast<int>(mus_grid.shape(0)), ptr_or_null(wgts), order + 1,
-      moments.data());
+    d_.angle_moments(ptr_or_null(mus_grid), static_cast<int>(mus_grid.shape(0)),
+      ptr_or_null(wgts), order + 1, moments.data());
     d_.integrate_lab(Eouts.data(), n, moments.data(), order + 1, out.data());
     return out;
   }
@@ -267,8 +268,8 @@ public:
     return cm_legendre(d_, Ein, Eouts, awr, order);
   }
 
-  OutArray integrate_cm_histogram(double Ein, const Array1D& Eouts,
-    double awr, const Array1D& mus) const
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
   {
     return cm_histogram(d_, Ein, Eouts, awr, mus);
   }
@@ -324,8 +325,8 @@ public:
     return cm_legendre(d_, Ein, Eouts, awr, order);
   }
 
-  OutArray integrate_cm_histogram(double Ein, const Array1D& Eouts,
-    double awr, const Array1D& mus) const
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
   {
     return cm_histogram(d_, Ein, Eouts, awr, mus);
   }
@@ -336,11 +337,9 @@ public:
     int n = n_edges_checked(Eouts);
     auto out = zeros(n - 1, order + 1);
     std::vector<double> moments(d_.n_adists * (order + 1));
-    d_.adist_moments(ptr_or_null(mus_grid),
-      static_cast<int>(mus_grid.shape(0)), ptr_or_null(wgts), order + 1,
-      moments.data());
-    d_.integrate_pieces(
-      Eouts.data(), n, moments.data(), order + 1, out.data());
+    d_.adist_moments(ptr_or_null(mus_grid), static_cast<int>(mus_grid.shape(0)),
+      ptr_or_null(wgts), order + 1, moments.data());
+    d_.integrate_pieces(Eouts.data(), n, moments.data(), order + 1, out.data());
     return out;
   }
 
@@ -397,8 +396,8 @@ public:
     return cm_legendre(d_, Ein, Eouts, awr, order);
   }
 
-  OutArray integrate_cm_histogram(double Ein, const Array1D& Eouts,
-    double awr, const Array1D& mus) const
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
   {
     return cm_histogram(d_, Ein, Eouts, awr, mus);
   }
@@ -435,8 +434,8 @@ private:
 
 class TwoBodyTAR {
 public:
-  TwoBodyTAR(const Array1D& ax, const Array1D& ap, int a_interp, double R,
-    double awr)
+  TwoBodyTAR(
+    const Array1D& ax, const Array1D& ap, int a_interp, double R, double awr)
     : adist_(ax, ap, a_interp)
   {
     d_.adist = adist_.view();
@@ -462,8 +461,8 @@ public:
     int n_mus = static_cast<int>(mus.shape(0));
     auto out = zeros(n - 1, n_mus - 1);
     std::vector<double> points(ndpp::TwoBodyTAR::max_points(n_mus));
-    d_.integrate_histogram(Ein, Eouts.data(), n, ptr_or_null(mus), n_mus,
-      out.data(), points.data());
+    d_.integrate_histogram(
+      Ein, Eouts.data(), n, ptr_or_null(mus), n_mus, out.data(), points.data());
     return out;
   }
 
@@ -496,9 +495,9 @@ public:
     d_.Ein = Ein;
     int status = d_.set_range(Eout_first, Eout_last);
     if (status != 0)
-      throw std::runtime_error("Could not bound the free-gas kernel at Ein = " +
-                               std::to_string(Ein) + " eV (status " +
-                               std::to_string(status) + ")");
+      throw std::runtime_error(
+        "Could not bound the free-gas kernel at Ein = " + std::to_string(Ein) +
+        " eV (status " + std::to_string(status) + ")");
   }
 
   double Eout_min() const { return d_.Eout_min; }
@@ -535,8 +534,8 @@ public:
     int n_mus = static_cast<int>(mus.shape(0));
     auto out = zeros(n - 1, n_mus - 1);
     std::vector<double> grid(n_mus - 1);
-    d_.integrate_histogram(Eouts.data(), n, ptr_or_null(mus), n_mus,
-      out.data(), grid.data());
+    d_.integrate_histogram(
+      Eouts.data(), n, ptr_or_null(mus), n_mus, out.data(), grid.data());
     return out;
   }
 
@@ -554,16 +553,15 @@ private:
 // when mus is empty, lab cosine bins otherwise). cm_mu and cm_pdf give the
 // center-of-mass cosine PDF; empty means isotropic. Results are not
 // normalized.
-OutArray freegas_groups(double Ein, double awr, double kT,
-  const Array1D& Eouts, int n_moments, const Array1D& mus, double tolerance,
-  const Array1D& cm_mu, const Array1D& cm_pdf, bool cm_histogram)
+OutArray freegas_groups(double Ein, double awr, double kT, const Array1D& Eouts,
+  int n_moments, const Array1D& mus, double tolerance, const Array1D& cm_mu,
+  const Array1D& cm_pdf, bool cm_histogram)
 {
   using ndpp::freegas_sab::MAX_MOMENTS;
   if (Ein <= 0. || awr <= 0. || kT <= 0.)
     throw std::invalid_argument("Ein, awr, and kT must be positive");
   if (n_moments < 1 || n_moments > MAX_MOMENTS)
-    throw std::invalid_argument("between 1 and " +
-                                std::to_string(MAX_MOMENTS) +
+    throw std::invalid_argument("between 1 and " + std::to_string(MAX_MOMENTS) +
                                 " moments or cosine bins are supported");
   if (cm_mu.shape(0) != cm_pdf.shape(0) || cm_mu.shape(0) == 1)
     throw std::invalid_argument("cm_mu and cm_pdf must have the same length, "
@@ -614,8 +612,8 @@ NB_MODULE(_core, m)
            const Array1D&, int>(),
       "ax"_a, "ap"_a, "a_interp"_a, "ex"_a, "ep"_a, "e_interp"_a)
     .def("__call__", &Uncorrelated::eval, "mu"_a, "Eout"_a)
-    .def("integrate_cm_legendre", &Uncorrelated::integrate_cm_legendre,
-      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_legendre", &Uncorrelated::integrate_cm_legendre, "Ein"_a,
+      "Eouts"_a, "awr"_a, "order"_a)
     .def("integrate_cm_histogram", &Uncorrelated::integrate_cm_histogram,
       "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
     .def("integrate_lab_legendre", &Uncorrelated::integrate_lab_legendre,
@@ -630,8 +628,8 @@ NB_MODULE(_core, m)
       "slope_x"_a, "slope_y"_a, "breakpoints"_a, "interpolation"_a,
       "precompound"_a, "ex"_a, "ep"_a, "e_interp"_a)
     .def("__call__", &KalbachMann::eval, "mu"_a, "Eout"_a)
-    .def("integrate_cm_legendre", &KalbachMann::integrate_cm_legendre,
-      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_legendre", &KalbachMann::integrate_cm_legendre, "Ein"_a,
+      "Eouts"_a, "awr"_a, "order"_a)
     .def("integrate_cm_histogram", &KalbachMann::integrate_cm_histogram,
       "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a);
 
@@ -642,18 +640,18 @@ NB_MODULE(_core, m)
       "adists_x"_a, "adists_p"_a, "types"_a, "interps"_a, "dims"_a, "ex"_a,
       "ep"_a, "e_interp"_a)
     .def("__call__", &Correlated::eval, "mu"_a, "Eout"_a)
-    .def("integrate_cm_legendre", &Correlated::integrate_cm_legendre,
-      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
-    .def("integrate_cm_histogram", &Correlated::integrate_cm_histogram,
-      "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
+    .def("integrate_cm_legendre", &Correlated::integrate_cm_legendre, "Ein"_a,
+      "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &Correlated::integrate_cm_histogram, "Ein"_a,
+      "Eouts"_a, "awr"_a, "mus"_a)
     .def("integrate_lab_legendre", &Correlated::integrate_lab_legendre,
       "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
     .def("integrate_lab_histogram", &Correlated::integrate_lab_histogram,
       "Eouts"_a, "mus"_a);
 
   nb::class_<NBody>(m, "NBody")
-    .def(nb::init<double, double, double, double>(), "Emax"_a, "Estar"_a,
-      "C"_a, "exponent"_a)
+    .def(nb::init<double, double, double, double>(), "Emax"_a, "Estar"_a, "C"_a,
+      "exponent"_a)
     .def_prop_ro("Emax", &NBody::Emax)
     .def_prop_ro("Estar", &NBody::Estar)
     .def_prop_ro("C", &NBody::C)
@@ -665,17 +663,17 @@ NB_MODULE(_core, m)
       "Eouts"_a, "awr"_a, "mus"_a)
     .def("integrate_lab_legendre", &NBody::integrate_lab_legendre, "Eouts"_a,
       "order"_a)
-    .def("integrate_lab_histogram", &NBody::integrate_lab_histogram,
-      "Eouts"_a, "mus"_a);
+    .def("integrate_lab_histogram", &NBody::integrate_lab_histogram, "Eouts"_a,
+      "mus"_a);
 
   nb::class_<TwoBodyTAR>(m, "TwoBodyTAR")
     .def(nb::init<const Array1D&, const Array1D&, int, double, double>(),
       "ax"_a, "ap"_a, "a_interp"_a, "R"_a, "awr"_a)
     .def("to_lab", &TwoBodyTAR::to_lab, "w"_a)
-    .def("integrate_cm_legendre", &TwoBodyTAR::integrate_cm_legendre,
-      "Ein"_a, "Eouts"_a, "order"_a)
-    .def("integrate_cm_histogram", &TwoBodyTAR::integrate_cm_histogram,
-      "Ein"_a, "Eouts"_a, "mus"_a);
+    .def("integrate_cm_legendre", &TwoBodyTAR::integrate_cm_legendre, "Ein"_a,
+      "Eouts"_a, "order"_a)
+    .def("integrate_cm_histogram", &TwoBodyTAR::integrate_cm_histogram, "Ein"_a,
+      "Eouts"_a, "mus"_a);
 
   nb::class_<TwoBodyFGK>(m, "TwoBodyFGK")
     .def(nb::init<const Array1D&, const Array1D&, int, const Array1D&,
@@ -687,12 +685,12 @@ NB_MODULE(_core, m)
     .def_prop_ro("Eout_min", &TwoBodyFGK::Eout_min)
     .def_prop_ro("Eout_max", &TwoBodyFGK::Eout_max)
     .def("kernel", &TwoBodyFGK::kernel, "mus"_a, "Eout"_a)
-    .def("integrate_cm_legendre", &TwoBodyFGK::integrate_cm_legendre,
-      "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
-    .def("integrate_cm_histogram", &TwoBodyFGK::integrate_cm_histogram,
-      "Ein"_a, "Eouts"_a, "mus"_a);
+    .def("integrate_cm_legendre", &TwoBodyFGK::integrate_cm_legendre, "Ein"_a,
+      "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+    .def("integrate_cm_histogram", &TwoBodyFGK::integrate_cm_histogram, "Ein"_a,
+      "Eouts"_a, "mus"_a);
 
-  m.def("freegas_groups", &freegas_groups, "Ein"_a, "awr"_a, "kT"_a,
-    "Eouts"_a, "n_moments"_a, "mus"_a, "tolerance"_a, "cm_mu"_a, "cm_pdf"_a,
+  m.def("freegas_groups", &freegas_groups, "Ein"_a, "awr"_a, "kT"_a, "Eouts"_a,
+    "n_moments"_a, "mus"_a, "tolerance"_a, "cm_mu"_a, "cm_pdf"_a,
     "cm_histogram"_a);
 }

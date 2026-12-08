@@ -54,12 +54,17 @@ struct Kernel {
 };
 
 // Center-of-mass cosine PDF at omega
-NDPP_HD inline double cm_pdf(const Kernel& k, double omega) {
-  if (omega <= k.cm_mu[0]) return k.cm_pdf[0];
-  if (omega >= k.cm_mu[k.n_cm - 1]) return k.cm_pdf[k.n_cm - 1];
+NDPP_HD inline double cm_pdf(const Kernel& k, double omega)
+{
+  if (omega <= k.cm_mu[0])
+    return k.cm_pdf[0];
+  if (omega >= k.cm_mu[k.n_cm - 1])
+    return k.cm_pdf[k.n_cm - 1];
   int i = 0;
-  while (k.cm_mu[i + 1] < omega) ++i;
-  if (k.cm_histogram) return k.cm_pdf[i];
+  while (k.cm_mu[i + 1] < omega)
+    ++i;
+  if (k.cm_histogram)
+    return k.cm_pdf[i];
   const double f = (omega - k.cm_mu[i]) / (k.cm_mu[i + 1] - k.cm_mu[i]);
   return (1. - f) * k.cm_pdf[i] + f * k.cm_pdf[i + 1];
 }
@@ -68,7 +73,8 @@ NDPP_HD inline double cm_pdf(const Kernel& k, double omega) {
 // expectation of the CM cosine PDF over the Rice-distributed distance of the
 // center-of-mass velocity from the midpoint of v and v' (see
 // ndpp/freegas_sab.pyx). Exactly 1 for isotropic scattering.
-NDPP_HD inline double cm_weight(const Kernel& k, double Eout, double mu) {
+NDPP_HD inline double cm_weight(const Kernel& k, double Eout, double mu)
+{
   const double a = std::sqrt(k.Ein);
   const double b = std::sqrt(Eout);
   const double sin_t = std::sqrt(dmax(1. - mu * mu, 0.));
@@ -89,7 +95,8 @@ NDPP_HD inline double cm_weight(const Kernel& k, double Eout, double mu) {
   const double sigma = std::sqrt(sigma2);
 
   double r_lo = nu - 9. * sigma;
-  if (r_lo < 0.) r_lo = 0.;
+  if (r_lo < 0.)
+    r_lo = 0.;
   const double r_hi = nu + 9. * sigma;
   const double h = r_hi - r_lo;
   double total = 0., norm = 0.;
@@ -100,7 +107,7 @@ NDPP_HD inline double cm_weight(const Kernel& k, double Eout, double mu) {
                      std::exp(-0.5 * (r - nu) * (r - nu) / sigma2) *
                      i0e(r * nu / sigma2);
     const double omega =
-        q2 > 0. ? (r * r - 0.25 * q2) / (r * r + 0.25 * q2) : 1.;
+      q2 > 0. ? (r * r - 0.25 * q2) / (r * r + 0.25 * q2) : 1.;
     total += p * cm_pdf(k, omega);
     norm += p;
   }
@@ -110,12 +117,14 @@ NDPP_HD inline double cm_weight(const Kernel& k, double Eout, double mu) {
 // Gauss-Legendre integral over s in [a, b] of the transformed kernel, added
 // to result: times P_l(mu(s)) for each order when bin < 0, else to
 // result[bin] alone
-NDPP_HD inline void gauss_s(const Kernel& k, double Eout, double beta,
-                            double a, double b, int bin, double* result) {
+NDPP_HD inline void gauss_s(const Kernel& k, double Eout, double beta, double a,
+  double b, int bin, double* result)
+{
   const double akt = k.awr * k.kT;
   const double inv_b = 1. / (2. * std::sqrt(k.Ein * Eout));
   const double h = b - a;
-  if (h <= 0.) return;
+  if (h <= 0.)
+    return;
   for (int i = 0; i < GL32_X_N; ++i) {
     const double s = a + h * GL32_X[i];
     const double q = s + beta / s;
@@ -126,7 +135,8 @@ NDPP_HD inline void gauss_s(const Kernel& k, double Eout, double beta,
     } else if (mu < -1.) {
       mu = -1.;
     }
-    if (k.n_cm > 0) f *= cm_weight(k, Eout, mu);
+    if (k.n_cm > 0)
+      f *= cm_weight(k, Eout, mu);
     if (bin >= 0) {
       result[bin] += f;
       continue;
@@ -136,16 +146,17 @@ NDPP_HD inline void gauss_s(const Kernel& k, double Eout, double beta,
 }
 
 // s = sqrt(alpha) at a lab cosine
-NDPP_HD inline double s_of_mu(const Kernel& k, double Eout, double mu) {
+NDPP_HD inline double s_of_mu(const Kernel& k, double Eout, double mu)
+{
   const double alpha =
-      (k.Ein + Eout - 2. * mu * std::sqrt(k.Ein * Eout)) / (k.awr * k.kT);
+    (k.Ein + Eout - 2. * mu * std::sqrt(k.Ein * Eout)) / (k.awr * k.kT);
   return alpha > 0. ? std::sqrt(alpha) : 0.;
 }
 
 // gauss_s over [a, b], split at the integrand's peak if it falls inside
 NDPP_HD inline void gauss_split(const Kernel& k, double Eout, double beta,
-                                double a, double b, double s_peak, int bin,
-                                double* result) {
+  double a, double b, double s_peak, int bin, double* result)
+{
   if (a < s_peak && s_peak < b) {
     gauss_s(k, Eout, beta, a, s_peak, bin, result);
     gauss_s(k, Eout, beta, s_peak, b, bin, result);
@@ -156,9 +167,12 @@ NDPP_HD inline void gauss_split(const Kernel& k, double Eout, double beta,
 
 // Moments of the kernel at Eout integrated over all lab cosines, limited to
 // where the integrand is not negligible: |s + beta / s| <= R
-NDPP_HD inline void mu_integral(const Kernel& k, double Eout, double* result) {
-  for (int l = 0; l < k.n_moments; ++l) result[l] = 0.;
-  if (Eout <= 0.) return;
+NDPP_HD inline void mu_integral(const Kernel& k, double Eout, double* result)
+{
+  for (int l = 0; l < k.n_moments; ++l)
+    result[l] = 0.;
+  if (Eout <= 0.)
+    return;
 
   const double akt = k.awr * k.kT;
   const double beta = (Eout - k.Ein) / k.kT;
@@ -175,9 +189,12 @@ NDPP_HD inline void mu_integral(const Kernel& k, double Eout, double* result) {
   const double disc = std::sqrt(R * R - 4. * beta);
   const double w_lo = beta > 0. ? 0.5 * (R - disc) : 0.5 * (disc - R);
   const double w_hi = 0.5 * (R + disc);
-  if (w_lo > s_lo) s_lo = w_lo;
-  if (w_hi < s_hi) s_hi = w_hi;
-  if (s_hi <= s_lo) return;
+  if (w_lo > s_lo)
+    s_lo = w_lo;
+  if (w_hi < s_hi)
+    s_hi = w_hi;
+  if (s_hi <= s_lo)
+    return;
 
   // Integrate on each side of the peak
   const double s_peak = std::sqrt(std::fabs(beta));
@@ -188,35 +205,42 @@ NDPP_HD inline void mu_integral(const Kernel& k, double Eout, double* result) {
     for (int b = 0; b < k.n_moments; ++b) {
       double a_b = s_of_mu(k, Eout, k.mus[b + 1]);
       double b_b = s_of_mu(k, Eout, k.mus[b]);
-      if (a_b < s_lo) a_b = s_lo;
-      if (b_b > s_hi) b_b = s_hi;
-      if (b_b > a_b) gauss_split(k, Eout, beta, a_b, b_b, s_peak, b, result);
+      if (a_b < s_lo)
+        a_b = s_lo;
+      if (b_b > s_hi)
+        b_b = s_hi;
+      if (b_b > a_b)
+        gauss_split(k, Eout, beta, a_b, b_b, s_peak, b, result);
     }
   }
 
   // Constant factor of the change of variables
   const double factor = akt / (k.Ein * std::sqrt(4. * PI));
-  for (int l = 0; l < k.n_moments; ++l) result[l] *= factor;
+  for (int l = 0; l < k.n_moments; ++l)
+    result[l] *= factor;
 }
 
 // Difference between the two-panel and one-panel Simpson estimates: of P0
 // for Legendre moments, or the largest over the cosine bins
-NDPP_HD inline double error_estimate(const Kernel& k, const double* left,
-                                     const double* right,
-                                     const double* whole) {
-  if (k.mus == nullptr) return std::fabs(left[0] + right[0] - whole[0]);
+NDPP_HD inline double error_estimate(
+  const Kernel& k, const double* left, const double* right, const double* whole)
+{
+  if (k.mus == nullptr)
+    return std::fabs(left[0] + right[0] - whole[0]);
   double err = 0.;
   for (int l = 0; l < k.n_moments; ++l) {
     const double d = std::fabs(left[l] + right[l] - whole[l]);
-    if (d > err) err = d;
+    if (d > err)
+      err = d;
   }
   return err;
 }
 
 // Adaptive Simpson integration over Eout in [a, b] of the cosine-integrated
 // moments, added to result; tol is the absolute tolerance on P0
-NDPP_HD inline void simpson_E(const Kernel& k, double a, double b, double tol,
-                              double* result) {
+NDPP_HD inline void simpson_E(
+  const Kernel& k, double a, double b, double tol, double* result)
+{
   double sa[MAX_STACK], sb[MAX_STACK], stol[MAX_STACK];
   int sdepth[MAX_STACK];
   double fa[MAX_STACK][MAX_MOMENTS], fm[MAX_STACK][MAX_MOMENTS];
@@ -224,7 +248,8 @@ NDPP_HD inline void simpson_E(const Kernel& k, double a, double b, double tol,
   double fl[MAX_MOMENTS], fr[MAX_MOMENTS];
   double left[MAX_MOMENTS], right[MAX_MOMENTS];
   const int n = k.n_moments;
-  if (b <= a) return;
+  if (b <= a)
+    return;
 
   // Initialize the stack with the whole interval
   int top = 0;
@@ -262,7 +287,7 @@ NDPP_HD inline void simpson_E(const Kernel& k, double a, double b, double tol,
       // Converged: accept with the Richardson correction
       for (int l = 0; l < n; ++l) {
         result[l] +=
-            left[l] + right[l] + (left[l] + right[l] - whole[top][l]) / 15.;
+          left[l] + right[l] + (left[l] + right[l] - whole[top][l]) / 15.;
       }
       top -= 1;
     } else {
@@ -290,17 +315,21 @@ NDPP_HD inline void simpson_E(const Kernel& k, double a, double b, double tol,
 }
 
 // Total over all cosines: P0 for Legendre moments, else the bin sum
-NDPP_HD inline double sum_p0(const Kernel& k, const double* f) {
-  if (k.mus == nullptr) return f[0];
+NDPP_HD inline double sum_p0(const Kernel& k, const double* f)
+{
+  if (k.mus == nullptr)
+    return f[0];
   double total = 0.;
-  for (int l = 0; l < k.n_moments; ++l) total += f[l];
+  for (int l = 0; l < k.n_moments; ++l)
+    total += f[l];
   return total;
 }
 
 // Estimate of the P0 integral over all outgoing energies (to an order of
 // magnitude), to set the absolute tolerance: a midpoint rule on each side of
 // the incoming energy
-NDPP_HD inline double rough_total(const Kernel& k, double Emax) {
+NDPP_HD inline double rough_total(const Kernel& k, double Emax)
+{
   const int n = 256;
   double total = 0.;
   double f[MAX_MOMENTS];
@@ -325,9 +354,10 @@ NDPP_HD inline double rough_total(const Kernel& k, double Emax) {
 // Integrate the kernel over each outgoing group into out
 // [(n_edges - 1) x k.n_moments], zeroed by the caller (not normalized)
 NDPP_HD inline void integrate_groups(const Kernel& k, const double* Eouts,
-                                     int n_edges, double tolerance,
-                                     double* out) {
-  const double s = std::sqrt(k.Ein) + 40. * std::sqrt(k.kT * (k.awr + 1.) / k.awr);
+  int n_edges, double tolerance, double* out)
+{
+  const double s =
+    std::sqrt(k.Ein) + 40. * std::sqrt(k.kT * (k.awr + 1.) / k.awr);
   // The kernel is negligible beyond outgoing energies of the incoming energy
   // plus many times the target's thermal energy (in the lab frame)
   const double Emax = dmin(s * s, Eouts[n_edges - 1]);
@@ -339,27 +369,33 @@ NDPP_HD inline void integrate_groups(const Kernel& k, const double* Eouts,
 
   // Absolute tolerance on each group integral
   double tol = tolerance * rough_total(k, Emax);
-  if (tol <= 0.) tol = tolerance;
+  if (tol <= 0.)
+    tol = tolerance;
 
   double total[MAX_MOMENTS];
   double pts[4];
   for (int g = 0; g < n_edges - 1; ++g) {
     const double lo = Eouts[g];
     const double hi = dmin(Eouts[g + 1], Emax);
-    if (hi <= lo) continue;
+    if (hi <= lo)
+      continue;
     // Split the group at the break points that fall inside it
     int n_pts = 0;
     pts[n_pts++] = lo;
-    if (lo < alpha_tar && alpha_tar < hi) pts[n_pts++] = alpha_tar;
-    if (lo < k.Ein && k.Ein < hi) pts[n_pts++] = k.Ein;
+    if (lo < alpha_tar && alpha_tar < hi)
+      pts[n_pts++] = alpha_tar;
+    if (lo < k.Ein && k.Ein < hi)
+      pts[n_pts++] = k.Ein;
     pts[n_pts++] = hi;
     for (int i = 0; i < n_pts - 1; ++i) {
-      for (int l = 0; l < k.n_moments; ++l) total[l] = 0.;
+      for (int l = 0; l < k.n_moments; ++l)
+        total[l] = 0.;
       simpson_E(k, pts[i], pts[i + 1], tol, total);
-      for (int l = 0; l < k.n_moments; ++l) out[g * k.n_moments + l] += total[l];
+      for (int l = 0; l < k.n_moments; ++l)
+        out[g * k.n_moments + l] += total[l];
     }
   }
 }
 
-}  // namespace freegas_sab
-}  // namespace ndpp
+} // namespace freegas_sab
+} // namespace ndpp

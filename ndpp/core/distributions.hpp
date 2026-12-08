@@ -20,15 +20,17 @@ namespace ndpp {
 struct KalbachMann {
   Tabular edist;
   Tabulated1D slope;
-  const double* precompound;  // on slope.x
+  const double* precompound; // on slope.x
   double Eout_min;
   double Eout_max;
 
-  NDPP_HD double eval(double mu, double Eout) const {
+  NDPP_HD double eval(double mu, double Eout) const
+  {
     std::size_t idx;
     int law;
     const double a = tabulated1d_eval(slope, Eout, &idx, &law);
-    if (a == 0.) return 0.;
+    if (a == 0.)
+      return 0.;
     // The precompound factor is tabulated on the slope's grid, so reuse the
     // interval found above. At the top point or on a zero-width interval
     // there is nothing to interpolate between: take the tabulated value.
@@ -37,7 +39,7 @@ struct KalbachMann {
       r = precompound[idx];
     } else {
       r = interpolate(Eout, slope.x[idx], slope.x[idx + 1], precompound[idx],
-                      precompound[idx + 1], law);
+        precompound[idx + 1], law);
     }
     const double f_Eout = tabular_eval(edist, Eout);
     return f_Eout * 0.5 * a / std::sinh(a) *
@@ -56,7 +58,8 @@ struct Uncorrelated {
 
   NDPP_HD double adist_eval(double mu) const { return tabular_eval(adist, mu); }
 
-  NDPP_HD double eval(double mu, double Eout) const {
+  NDPP_HD double eval(double mu, double Eout) const
+  {
     const double f_Eout = tabular_eval(edist, Eout);
     return f_Eout * adist_eval(mu);
   }
@@ -65,18 +68,21 @@ struct Uncorrelated {
   // angle holds the angular integrals (Legendre moments or bin integrals),
   // n_angle of them; out holds (n_edges - 1) x n_angle values
   NDPP_HD void integrate_lab(const double* Eouts, int n_edges,
-                             const double* angle, int n_angle,
-                             double* out) const {
+    const double* angle, int n_angle, double* out) const
+  {
     for (int g = 0; g < n_edges - 1; ++g) {
       double lo = Eouts[g];
       double hi = Eouts[g + 1];
       // Skip groups below the possible outgoing energies; stop above them
-      if (hi < Eout_min) continue;
-      if (lo > Eout_max) break;
+      if (hi < Eout_min)
+        continue;
+      if (lo > Eout_max)
+        break;
       lo = dmax(Eout_min, lo);
       hi = dmin(Eout_max, hi);
       const double e = tabular_integral(edist, lo, hi);
-      for (int l = 0; l < n_angle; ++l) out[g * n_angle + l] = angle[l] * e;
+      for (int l = 0; l < n_angle; ++l)
+        out[g * n_angle + l] = angle[l] * e;
     }
   }
 
@@ -84,9 +90,10 @@ struct Uncorrelated {
   // quadrature: values at mus_grid (n_grid points) times wgts
   // [n_grid x n_moments]
   NDPP_HD void angle_moments(const double* mus_grid, int n_grid,
-                             const double* wgts, int n_moments,
-                             double* moments) const {
-    for (int l = 0; l < n_moments; ++l) moments[l] = 0.;
+    const double* wgts, int n_moments, double* moments) const
+  {
+    for (int l = 0; l < n_moments; ++l)
+      moments[l] = 0.;
     for (int p = 0; p < n_grid; ++p) {
       const double value = adist_eval(mus_grid[p]);
       for (int l = 0; l < n_moments; ++l) {
@@ -96,7 +103,8 @@ struct Uncorrelated {
   }
 
   // Integrals of the angular distribution over each cosine bin
-  NDPP_HD void angle_bins(const double* mus, int n_mus, double* bins) const {
+  NDPP_HD void angle_bins(const double* mus, int n_mus, double* bins) const
+  {
     for (int l = 0; l < n_mus - 1; ++l) {
       double value = 0.;
       const double dmu = mus[l + 1] - mus[l];
@@ -129,34 +137,39 @@ struct Correlated {
   // Outgoing energy PDF at Eout and the index of the cosine distribution to
   // use there (that of the nearest tabulated outgoing energy; the lower one
   // if two consecutive outgoing energies are equal)
-  NDPP_HD std::size_t nearest_adist(double Eout, double* f_Eout) const {
+  NDPP_HD std::size_t nearest_adist(double Eout, double* f_Eout) const
+  {
     std::size_t i;
-    *f_Eout = tabular_eval(edist.x, edist.p, edist.n - 1, edist.interpolation,
-                           Eout, &i);
+    *f_Eout = tabular_eval(
+      edist.x, edist.p, edist.n - 1, edist.interpolation, Eout, &i);
     // At (or within round-off of) the top tabulated energy the search
     // returns the last index, which has no upper neighbor to compare to
-    if (i >= edist.n - 1) return edist.n - 1;
+    if (i >= edist.n - 1)
+      return edist.n - 1;
     double interpolant = edist.x[i + 1] - edist.x[i];
     if (interpolant > 0.) {
       interpolant = (Eout - edist.x[i]) / interpolant;
-      if (interpolant > 0.5) i += 1;
+      if (interpolant > 0.5)
+        i += 1;
     }
     return i;
   }
 
   // Density of continuous cosine distribution i at mu; discrete ones have
   // no density (the integration routines treat them separately)
-  NDPP_HD double adist_eval(std::size_t i, double mu) const {
+  NDPP_HD double adist_eval(std::size_t i, double mu) const
+  {
     if (adists_type[i] == ADIST_TABULAR) {
       return tabular_eval(adists_x + i * max_points, adists_p + i * max_points,
-                          adists_dim[i] - 1, adists_interp[i], mu);
+        adists_dim[i] - 1, adists_interp[i], mu);
     } else if (adists_type[i] == ADIST_UNIFORM) {
       return 0.5;
     }
     return 0.;
   }
 
-  NDPP_HD double eval(double mu, double Eout) const {
+  NDPP_HD double eval(double mu, double Eout) const
+  {
     double f;
     const std::size_t i = nearest_adist(Eout, &f);
     return f * adist_eval(i, mu);
@@ -165,7 +178,8 @@ struct Correlated {
   // Integral of the outgoing energy PDF over [a, b] within tabulated
   // interval j: exact for histogram and linear-linear data, Gauss-Legendre
   // quadrature for the (smooth) logarithmic laws
-  NDPP_HD double edist_integral(std::size_t j, double a, double b) const {
+  NDPP_HD double edist_integral(std::size_t j, double a, double b) const
+  {
     const double xi = edist.x[j], xi1 = edist.x[j + 1];
     const double pi = edist.p[j], pi1 = edist.p[j + 1];
     const double h = b - a;
@@ -173,13 +187,14 @@ struct Correlated {
       return pi * h;
     } else if (edist.interpolation == LINLIN) {
       // Trapezoid rule on the linear segment is exact
-      return 0.5 * h * (pi + (a - xi) / (xi1 - xi) * (pi1 - pi) + pi +
-                        (b - xi) / (xi1 - xi) * (pi1 - pi));
+      return 0.5 * h *
+             (pi + (a - xi) / (xi1 - xi) * (pi1 - pi) + pi +
+               (b - xi) / (xi1 - xi) * (pi1 - pi));
     }
     double value = 0.;
     for (int q = 0; q < N_QUAD; ++q) {
       value += GL20_W[q] * interpolate(a + GL20_X[q] * h, xi, xi1, pi, pi1,
-                                       edist.interpolation);
+                             edist.interpolation);
     }
     return value * h;
   }
@@ -192,13 +207,14 @@ struct Correlated {
   // and of its upper point above it, so integrating piece by piece is exact
   // for histogram and linear-linear outgoing energy data.
   NDPP_HD void integrate_pieces(const double* Eouts, int n_edges,
-                                const double* adist_values, int n_values,
-                                double* out) const {
+    const double* adist_values, int n_values, double* out) const
+  {
     const std::size_t n = edist.n;
     for (int g = 0; g < n_edges - 1; ++g) {
       const double lo = dmax(Eouts[g], Eout_min);
       const double hi = dmin(Eouts[g + 1], Eout_max);
-      if (hi <= lo) continue;
+      if (hi <= lo)
+        continue;
       double* row = out + g * n_values;
 
       // First tabulated interval that overlaps the group
@@ -233,16 +249,18 @@ struct Correlated {
   // [n_adists x n_moments]: sums over the points of discrete distributions,
   // the Lagrange-Gauss quadrature (mus_grid, wgts) for continuous ones
   NDPP_HD void adist_moments(const double* mus_grid, int n_grid,
-                             const double* wgts, int n_moments,
-                             double* moments) const {
+    const double* wgts, int n_moments, double* moments) const
+  {
     for (std::size_t i = 0; i < n_adists; ++i) {
       double* row = moments + i * n_moments;
-      for (int l = 0; l < n_moments; ++l) row[l] = 0.;
+      for (int l = 0; l < n_moments; ++l)
+        row[l] = 0.;
       if (adists_type[i] == ADIST_DISCRETE) {
         for (int k = 0; k < adists_dim[i]; ++k) {
           const double x = adists_x[i * max_points + k];
           const double p = adists_p[i * max_points + k];
-          for (int l = 0; l < n_moments; ++l) row[l] += p * eval_legendre(l, x);
+          for (int l = 0; l < n_moments; ++l)
+            row[l] += p * eval_legendre(l, x);
         }
       } else {
         for (int q = 0; q < n_grid; ++q) {
@@ -257,19 +275,23 @@ struct Correlated {
 
   // Probability of each cosine bin (n_mus - 1 of them) for each cosine
   // distribution into bins [n_adists x (n_mus - 1)]
-  NDPP_HD void adist_bins(const double* mus, int n_mus, double* bins) const {
+  NDPP_HD void adist_bins(const double* mus, int n_mus, double* bins) const
+  {
     const int n_bins = n_mus - 1;
     for (std::size_t i = 0; i < n_adists; ++i) {
       double* row = bins + i * n_bins;
-      for (int l = 0; l < n_bins; ++l) row[l] = 0.;
+      for (int l = 0; l < n_bins; ++l)
+        row[l] = 0.;
       if (adists_type[i] == ADIST_DISCRETE) {
         // Put each discrete cosine's probability in its bin; a cosine on the
         // upper boundary goes in the last bin
         for (int k = 0; k < adists_dim[i]; ++k) {
           const double mu_k = adists_x[i * max_points + k];
-          if (mu_k < mus[0] || mu_k > mus[n_bins]) continue;
+          if (mu_k < mus[0] || mu_k > mus[n_bins])
+            continue;
           int l = static_cast<int>(bisect(mus, mu_k, 0, n_mus)) - 1;
-          if (l > n_bins - 1) l = n_bins - 1;
+          if (l > n_bins - 1)
+            l = n_bins - 1;
           row[l] += adists_p[i * max_points + k];
         }
       } else {
@@ -299,12 +321,15 @@ struct NBody {
   double Eout_min;
   double Eout_max;
 
-  NDPP_HD double eval(double /*mu*/, double Eout) const {
-    if (Eout <= 0. || Eout >= Emax) return 0.;
+  NDPP_HD double eval(double /*mu*/, double Eout) const
+  {
+    if (Eout <= 0. || Eout >= Emax)
+      return 0.;
     return C * std::sqrt(Eout) * std::pow(Emax - Eout, exponent);
   }
 
-  NDPP_HD double mu_min(double Eout) const {
+  NDPP_HD double mu_min(double Eout) const
+  {
     // The minimum lab cosine makes the inner brackets of the lab PDF zero
     double value = (Emax - Estar - Eout) / (2. * std::sqrt(Estar * Eout));
     if (value < -1.) {
@@ -317,16 +342,19 @@ struct NBody {
 
   // Lab-frame density at (mu, Eout); zero where the corresponding CM energy
   // exceeds Emax
-  NDPP_HD double lab_density(double mu, double Eout) const {
+  NDPP_HD double lab_density(double mu, double Eout) const
+  {
     const double base =
-        Emax - (Estar + Eout - 2. * mu * std::sqrt(Estar * Eout));
-    if (base <= 0.) return 0.;
+      Emax - (Estar + Eout - 2. * mu * std::sqrt(Estar * Eout));
+    if (base <= 0.)
+      return 0.;
     return C * std::sqrt(Eout) * std::pow(base, exponent);
   }
 
   // Exact integrals of the lab density over each cosine bin at Eout
-  NDPP_HD void lab_bins(double Eout, const double* mus, int n_mus,
-                        double* integral) const {
+  NDPP_HD void lab_bins(
+    double Eout, const double* mus, int n_mus, double* integral) const
+  {
     const double a = C * std::sqrt(Eout);
     const double b = Estar + Eout;
     const double d = 2. * std::sqrt(Estar * Eout);
@@ -334,7 +362,8 @@ struct NBody {
     const double mu_lo_min = mu_min(Eout);
     for (int i = 0; i < n_mus - 1; ++i) {
       double mu_lo = mus[i];
-      if (mu_lo < mu_lo_min) mu_lo = mu_lo_min;
+      if (mu_lo < mu_lo_min)
+        mu_lo = mu_lo_min;
       const double mu_hi = mus[i + 1];
       if (mu_lo > mu_hi) {
         integral[i] = 0.;
@@ -343,7 +372,7 @@ struct NBody {
       // The bases are non-negative for mu >= mu_min up to round-off
       integral[i] = a / (d * exponent + d) *
                     (std::pow(dmax(Emax - b + d * mu_hi, 0.), exp_p1) -
-                     std::pow(dmax(Emax - b + d * mu_lo, 0.), exp_p1));
+                      std::pow(dmax(Emax - b + d * mu_lo, 0.), exp_p1));
     }
   }
 
@@ -352,14 +381,15 @@ struct NBody {
   // moments) or cosine bins (n_values = n_mus - 1). grid holds n_values
   // values of scratch space.
   NDPP_HD void integrate_lab(const double* Eouts, int n_edges,
-                             const double* mus, int n_mus, int n_values,
-                             double* out, double* grid) const {
+    const double* mus, int n_mus, int n_values, double* out, double* grid) const
+  {
     double fmu[N_QUAD];
     for (int g = 0; g < n_edges - 1; ++g) {
       const double lo = Eouts[g];
       double hi = Eouts[g + 1];
       // Above the maximum energy we are done
-      if (lo > Eout_max) break;
+      if (lo > Eout_max)
+        break;
       hi = dmin(Eout_max, hi);
       const double dE = (hi - lo) / (static_cast<double>(N_EOUT) - 1.);
       double* row = out + g * n_values;
@@ -388,11 +418,13 @@ struct NBody {
         } else {
           lab_bins(Eout, mus, n_mus, grid);
         }
-        for (int l = 0; l < n_values; ++l) row[l] += simpson_weight(eo) * grid[l];
+        for (int l = 0; l < n_values; ++l)
+          row[l] += simpson_weight(eo) * grid[l];
       }
-      for (int l = 0; l < n_values; ++l) row[l] *= dE;
+      for (int l = 0; l < n_values; ++l)
+        row[l] *= dE;
     }
   }
 };
 
-}  // namespace ndpp
+} // namespace ndpp
