@@ -8,6 +8,7 @@
 // modules ndpp.uncorrelated, ndpp.correlated, and so on), keeping this file
 // free of any knowledge of OpenMC's Python classes.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -23,6 +24,7 @@
 #include "freegas.hpp"
 #include "freegas_sab.hpp"
 #include "twobody_tar.hpp"
+#include "unitbase.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -585,6 +587,44 @@ OutArray freegas_groups(double Ein, double awr, double kT, const Array1D& Eouts,
   return out;
 }
 
+//==============================================================================
+// Unit-base interpolation
+//==============================================================================
+
+// numpy.sum of a 1D array, in NumPy's summation order
+double pairwise_sum(const Array1D& a)
+{
+  return ndpp::pairwise_sum(a.data(), a.shape(0));
+}
+
+// Unit-base interpolation of two tabular densities; returns (x, p)
+nb::tuple interpolate_tabular_unit_base(
+  const OwnedTabular& lo, const OwnedTabular& hi, double f)
+{
+  const std::size_t cap = lo.x.size() + hi.x.size();
+  std::vector<double> x(cap), p(cap), scratch(cap);
+  const std::size_t n = ndpp::interpolate_tabular_unit_base(
+    lo.view(), hi.view(), f, x.data(), p.data(), scratch.data());
+  OutArray xo = zeros(n), po = zeros(n);
+  std::copy(x.begin(), x.begin() + n, xo.data());
+  std::copy(p.begin(), p.begin() + n, po.data());
+  return nb::make_tuple(xo, po);
+}
+
+// Unit-base interpolation of two tabulated functions; returns (x, y)
+nb::tuple interpolate_tabulated1d_unit_base(
+  const OwnedTabulated1D& lo, const OwnedTabulated1D& hi, double f)
+{
+  const std::size_t cap = lo.x.size() + hi.x.size();
+  std::vector<double> x(cap), y(cap), scratch(cap);
+  const std::size_t n = ndpp::interpolate_tabulated1d_unit_base(
+    lo.view(), hi.view(), f, x.data(), y.data(), scratch.data());
+  OutArray xo = zeros(n), yo = zeros(n);
+  std::copy(x.begin(), x.begin() + n, xo.data());
+  std::copy(y.begin(), y.begin() + n, yo.data());
+  return nb::make_tuple(xo, yo);
+}
+
 } // namespace
 
 //==============================================================================
@@ -693,4 +733,17 @@ NB_MODULE(_core, m)
   m.def("freegas_groups", &freegas_groups, "Ein"_a, "awr"_a, "kT"_a, "Eouts"_a,
     "n_moments"_a, "mus"_a, "tolerance"_a, "cm_mu"_a, "cm_pdf"_a,
     "cm_histogram"_a);
+
+  nb::class_<OwnedTabular>(m, "Tabular")
+    .def(nb::init<const Array1D&, const Array1D&, int>(), "x"_a, "p"_a,
+      "interpolation"_a);
+  nb::class_<OwnedTabulated1D>(m, "Tabulated1D")
+    .def(nb::init<const Array1D&, const Array1D&, const IntArray1D&,
+           const IntArray1D&>(),
+      "x"_a, "y"_a, "breakpoints"_a, "interpolation"_a);
+  m.def("pairwise_sum", &pairwise_sum, "a"_a);
+  m.def("interpolate_tabular_unit_base", &interpolate_tabular_unit_base, "lo"_a,
+    "hi"_a, "f"_a);
+  m.def("interpolate_tabulated1d_unit_base", &interpolate_tabulated1d_unit_base,
+    "lo"_a, "hi"_a, "f"_a);
 }
