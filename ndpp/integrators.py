@@ -21,6 +21,7 @@ from .kalbach import KM
 from .nbody import NBody
 from .twobody_tar import TwoBody_TAR
 from .twobody_fgk import TwoBody_FGK, freegas_uses_cxs
+from .tables import compiled_table
 from .freegas_sab import freegas_legendre, freegas_histogram, \
     MAX_BINS as _FREEGAS_MAX_BINS
 
@@ -415,6 +416,14 @@ def integrate_generic(this, Ein, Eouts, awr, order, mus, mus_grid, wgts, cm):
         Integral indexed by [outgoing group, order or angular bin]
 
     """
+
+    # Distributions with a C++ table are interpolated and integrated there
+    # (Kalbach-Mann data, which is always in the center-of-mass frame)
+    table = compiled_table(this) if cm else None
+    if table is not None:
+        if order is not None:
+            return table.integrate_cm_legendre(Ein, Eouts, awr, order)
+        return table.integrate_cm_histogram(Ein, Eouts, awr, mus)
 
     # Pre-process to obtain our energy and angle distributions
     if isinstance(this, UncorrelatedAngleEnergy):

@@ -91,3 +91,34 @@ def test_tabulated1d_unit_base():
             _core.Tabulated1D(x2, y2, i64(bp2), i64(it2)), f)
         np.testing.assert_array_equal(x, ref.x)
         np.testing.assert_array_equal(y, ref.y)
+
+
+def test_kalbach_mann_table_matches_python():
+    """The C++ Kalbach-Mann table gives the integrals of the Python
+    interpolation followed by the single-energy C++ integration."""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(__file__))
+    from synthetic import CASES
+    from ndpp.integrators import _preprocess_kalbach
+    from ndpp.tables import compiled_table
+
+    lib = CASES['continuum']()
+    dist = lib.reactions[91].products[0].distribution[0]
+    table = compiled_table(dist)
+    assert table is not None
+    # Cached on second use
+    assert compiled_table(dist) is table
+
+    Eouts = np.array([1e-5, 1e3, 1e5, 5e5, 1e6, 3e6, 2e7])
+    mus = np.linspace(-1., 1., 5)
+    awr = lib.atomic_weight_ratio
+    for Ein in np.concatenate((dist.energy, np.geomspace(dist.energy[0],
+                                                         dist.energy[-1],
+                                                         17))):
+        ref = _preprocess_kalbach(dist, Ein)
+        np.testing.assert_array_equal(
+            table.integrate_cm_legendre(Ein, Eouts, awr, 3),
+            ref.integrate_cm_legendre(Ein, Eouts, awr, 3))
+        np.testing.assert_array_equal(
+            table.integrate_cm_histogram(Ein, Eouts, awr, mus),
+            ref.integrate_cm_histogram(Ein, Eouts, awr, mus))

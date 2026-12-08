@@ -23,6 +23,7 @@
 #include "energyangle.hpp"
 #include "freegas.hpp"
 #include "freegas_sab.hpp"
+#include "tables.hpp"
 #include "twobody_tar.hpp"
 #include "unitbase.hpp"
 
@@ -625,6 +626,155 @@ nb::tuple interpolate_tabulated1d_unit_base(
   return nb::make_tuple(xo, yo);
 }
 
+//==============================================================================
+// Energy-dependent tables
+//==============================================================================
+
+using SizeArray1D =
+  nb::ndarray<const std::uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Int32Array1D =
+  nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+std::vector<std::size_t> to_size_vector(const SizeArray1D& a)
+{
+  return std::vector<std::size_t>(a.data(), a.data() + a.shape(0));
+}
+
+// Check that offsets describe n_tables tables, each non-empty, covering an
+// array of n values
+void check_offsets(const std::vector<std::size_t>& offset, std::size_t n_tables,
+  std::size_t n, const char* what)
+{
+  if (offset.size() != n_tables + 1 || offset.front() != 0 ||
+      offset.back() != n)
+    throw std::invalid_argument(std::string("inconsistent offsets of ") + what);
+  for (std::size_t i = 0; i < n_tables; ++i) {
+    if (offset[i + 1] <= offset[i])
+      throw std::invalid_argument(std::string("empty table in ") + what);
+  }
+}
+
+// Storage for an ndpp::TabularSet
+struct OwnedTabularSet {
+  std::vector<std::size_t> offset;
+  std::vector<double> x;
+  std::vector<double> p;
+  std::vector<int> interpolation;
+
+  OwnedTabularSet(const SizeArray1D& offset_, const Array1D& x_,
+    const Array1D& p_, const Int32Array1D& interpolation_)
+    : offset(to_size_vector(offset_)), x(to_vector(x_)), p(to_vector(p_)),
+      interpolation(
+        interpolation_.data(), interpolation_.data() + interpolation_.shape(0))
+  {
+    if (x.size() != p.size())
+      throw std::invalid_argument("tabular x and p must have equal lengths");
+    check_offsets(offset, interpolation.size(), x.size(), "tabular set");
+  }
+
+  ndpp::TabularSet view() const
+  {
+    return {offset.data(), x.data(), p.data(), interpolation.data()};
+  }
+  std::size_t size() const { return interpolation.size(); }
+};
+
+// Storage for an ndpp::Tabulated1DSet
+struct OwnedTabulated1DSet {
+  std::vector<std::size_t> offset;
+  std::vector<double> x;
+  std::vector<double> y;
+  std::vector<std::size_t> region_offset;
+  std::vector<long> breakpoints;
+  std::vector<long> interpolation;
+
+  OwnedTabulated1DSet(const SizeArray1D& offset_, const Array1D& x_,
+    const Array1D& y_, const SizeArray1D& region_offset_,
+    const IntArray1D& breakpoints_, const IntArray1D& interpolation_)
+    : offset(to_size_vector(offset_)), x(to_vector(x_)), y(to_vector(y_)),
+      region_offset(to_size_vector(region_offset_)),
+      breakpoints(to_long_vector(breakpoints_)),
+      interpolation(to_long_vector(interpolation_))
+  {
+    if (x.size() != y.size())
+      throw std::invalid_argument("tabulated x and y must have equal lengths");
+    if (breakpoints.size() != interpolation.size())
+      throw std::invalid_argument("breakpoints and interpolation must have "
+                                  "equal lengths");
+    check_offsets(offset, size(), x.size(), "tabulated set");
+    check_offsets(
+      region_offset, size(), breakpoints.size(), "tabulated set regions");
+  }
+
+  ndpp::Tabulated1DSet view() const
+  {
+    return {offset.data(), x.data(), y.data(), region_offset.data(),
+      breakpoints.data(), interpolation.data()};
+  }
+  std::size_t size() const { return offset.size() - 1; }
+};
+
+// Kalbach-Mann data at every tabulated incoming energy
+class KalbachMannTable {
+public:
+  KalbachMannTable(const Array1D& energy, const OwnedTabularSet& edist,
+    const OwnedTabulated1DSet& slope, const OwnedTabulated1DSet& precompound)
+    : energy_(to_vector(energy)), edist_(edist), slope_(slope),
+      precompound_(precompound)
+  {
+    const std::size_t n = energy_.size();
+    if (n < 2 || edist_.size() != n || slope_.size() != n ||
+        precompound_.size() != n)
+      throw std::invalid_argument("Kalbach-Mann data needs at least two "
+                                  "incoming energies and one table of each "
+                                  "kind per energy");
+    if (precompound_.offset != slope_.offset)
+      throw std::invalid_argument("the precompound factor must share the "
+                                  "slope's outgoing energy grids");
+    d_.energy = energy_.data();
+    d_.n_energy = n;
+    d_.edist = edist_.view();
+    d_.slope = slope_.view();
+    d_.precompound = precompound_.view();
+  }
+
+  // Copies of the owned data would leave d_ pointing into the original
+  KalbachMannTable(const KalbachMannTable&) = delete;
+  KalbachMannTable& operator=(const KalbachMannTable&) = delete;
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, double awr, int order) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    return cm_legendre(d_.at(Ein, work.data()), Ein, Eouts, awr, order);
+  }
+
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    return cm_histogram(d_.at(Ein, work.data()), Ein, Eouts, awr, mus);
+  }
+
+  // The outgoing energy density at Ein, as (x, p), for testing
+  nb::tuple edist_at(double Ein) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    const ndpp::KalbachMann d = d_.at(Ein, work.data());
+    OutArray x = zeros(d.edist.n), p = zeros(d.edist.n);
+    std::copy(d.edist.x, d.edist.x + d.edist.n, x.data());
+    std::copy(d.edist.p, d.edist.p + d.edist.n, p.data());
+    return nb::make_tuple(x, p);
+  }
+
+private:
+  std::vector<double> energy_;
+  OwnedTabularSet edist_;
+  OwnedTabulated1DSet slope_;
+  OwnedTabulated1DSet precompound_;
+  ndpp::KalbachMannTable d_ {};
+};
+
 } // namespace
 
 //==============================================================================
@@ -746,4 +896,23 @@ NB_MODULE(_core, m)
     "hi"_a, "f"_a);
   m.def("interpolate_tabulated1d_unit_base", &interpolate_tabulated1d_unit_base,
     "lo"_a, "hi"_a, "f"_a);
+
+  nb::class_<OwnedTabularSet>(m, "TabularSet")
+    .def(nb::init<const SizeArray1D&, const Array1D&, const Array1D&,
+           const Int32Array1D&>(),
+      "offset"_a, "x"_a, "p"_a, "interpolation"_a);
+  nb::class_<OwnedTabulated1DSet>(m, "Tabulated1DSet")
+    .def(nb::init<const SizeArray1D&, const Array1D&, const Array1D&,
+           const SizeArray1D&, const IntArray1D&, const IntArray1D&>(),
+      "offset"_a, "x"_a, "y"_a, "region_offset"_a, "breakpoints"_a,
+      "interpolation"_a);
+  nb::class_<KalbachMannTable>(m, "KalbachMannTable")
+    .def(nb::init<const Array1D&, const OwnedTabularSet&,
+           const OwnedTabulated1DSet&, const OwnedTabulated1DSet&>(),
+      "energy"_a, "edist"_a, "slope"_a, "precompound"_a)
+    .def("integrate_cm_legendre", &KalbachMannTable::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &KalbachMannTable::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
+    .def("edist_at", &KalbachMannTable::edist_at, "Ein"_a);
 }
