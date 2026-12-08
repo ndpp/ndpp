@@ -289,4 +289,79 @@ struct CorrelatedTable {
   }
 };
 
+//==============================================================================
+// Uncorrelated angle-energy
+//==============================================================================
+
+// Uncorrelated data at every tabulated incoming energy: tabular outgoing
+// energy densities (openmc.data.ContinuousTabular) and tabular cosine
+// densities (openmc.data.AngleDistribution, with uniform tables given as
+// two-point histograms), each on its own incoming energy grid. Without
+// cosine tables (n_angle_energy == 0) scattering is isotropic.
+struct UncorrelatedTable {
+  const double* energy_energy; // incoming energies of the energy tables
+  std::size_t n_energy_energy;
+  TabularSet edist;
+  bool energy_histogram; // histogram in incoming energy: use the lower table
+  const double* angle_energy; // incoming energies of the cosine tables
+  std::size_t n_angle_energy;
+  TabularSet adist;
+
+  // Number of doubles of workspace that at() needs
+  NDPP_HD std::size_t workspace_size() const
+  {
+    const std::size_t ne = max_pair_size(edist.offset, n_energy_energy);
+    const std::size_t na =
+      n_angle_energy > 0 ? max_pair_size(adist.offset, n_angle_energy) : 2;
+    return 3 * ne + 3 * na;
+  }
+
+  // The distribution at incoming energy Ein (interpolate_uncorr). Its arrays
+  // point into the tables and into work, which needs workspace_size()
+  // doubles and must outlive the returned view.
+  NDPP_HD Uncorrelated at(double Ein, double* work) const
+  {
+    const std::size_t ne = max_pair_size(edist.offset, n_energy_energy);
+    const std::size_t na =
+      n_angle_energy > 0 ? max_pair_size(adist.offset, n_angle_energy) : 2;
+    double* ex = work;
+    double* ep = ex + ne;
+    double* e_scratch = ep + ne;
+    double* ax = e_scratch + ne;
+    double* ap = ax + na;
+    double* a_scratch = ap + na;
+
+    Uncorrelated d;
+    const std::size_t i = energy_interval(energy_energy, n_energy_energy, Ein);
+    if (energy_histogram) {
+      d.edist = edist[i];
+    } else {
+      const Tabular lo = edist[i];
+      const std::size_t n = interpolate_tabular_unit_base(lo, edist[i + 1],
+        interpolation_factor(Ein, energy_energy[i], energy_energy[i + 1]), ex,
+        ep, e_scratch);
+      d.edist = {ex, ep, n, lo.interpolation};
+    }
+
+    if (n_angle_energy > 0) {
+      const std::size_t j = energy_interval(angle_energy, n_angle_energy, Ein);
+      const Tabular lo = adist[j];
+      const std::size_t n = interpolate_tabular_unit_base(lo, adist[j + 1],
+        interpolation_factor(Ein, angle_energy[j], angle_energy[j + 1]), ax, ap,
+        a_scratch);
+      d.adist = {ax, ap, n, lo.interpolation};
+    } else {
+      // Isotropic, as ndpp.distributions.as_angular_tabular(None)
+      ax[0] = -1.;
+      ax[1] = 1.;
+      ap[0] = 0.5;
+      ap[1] = 0.5;
+      d.adist = {ax, ap, 2, HISTOGRAM};
+    }
+    d.Eout_min = d.edist.x[0];
+    d.Eout_max = d.edist.x[d.edist.n - 1];
+    return d;
+  }
+};
+
 } // namespace ndpp

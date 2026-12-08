@@ -102,7 +102,7 @@ def kalbach_mann_table(dist):
            for s, r in zip(dist.slope, dist.precompound)):
         return None
     return _core.KalbachMannTable(
-        np.asarray(dist.energy, dtype=np.float64),
+        np.ascontiguousarray(dist.energy, dtype=np.float64),
         tabular_set(dist.energy_out), tabulated1d_set(dist.slope),
         tabulated1d_set(dist.precompound))
 
@@ -159,8 +159,52 @@ def correlated_table(dist):
     else:
         mu_type = _core.ADIST_TABULAR
     return _core.CorrelatedTable(
-        np.asarray(dist.energy, dtype=np.float64),
+        np.ascontiguousarray(dist.energy, dtype=np.float64),
         tabular_set(dist.energy_out), mu_offset, tabular_set(mus), mu_type)
+
+
+def uncorrelated_table(dist):
+    """Convert uncorrelated angle-energy data to the C++ core.
+
+    Parameters
+    ----------
+    dist : openmc.data.UncorrelatedAngleEnergy
+        Distribution to convert
+
+    Returns
+    -------
+    ndpp._core.UncorrelatedTable or None
+        The distribution, or None unless the outgoing energy distribution is
+        an openmc.data.ContinuousTabular of tabular densities and the
+        cosine distribution is absent (isotropic) or an
+        openmc.data.AngleDistribution of tabular or uniform densities
+
+    """
+    edist = dist.energy
+    if type(edist) is not openmc.data.ContinuousTabular or \
+            len(edist.energy) < 2:
+        return None
+    if not all(type(d) is openmc.stats.Tabular for d in edist.energy_out):
+        return None
+    # As interpolators._interpolate_ContinuousTabularDistribution
+    histogram = bool(len(edist.interpolation) == 1 and
+                     edist.interpolation[0] == 1)
+
+    if dist.angle:
+        mus = [_as_mu_table(mu) for mu in dist.angle.mu]
+        if len(mus) < 2 or any(mu is None or type(mu) is not
+                               openmc.stats.Tabular for mu in mus):
+            return None
+        angle_energy = np.ascontiguousarray(dist.angle.energy,
+                                            dtype=np.float64)
+        adist = tabular_set(mus)
+    else:
+        angle_energy = np.zeros(0)
+        adist = _core.TabularSet(np.zeros(1, dtype=np.uint64), np.zeros(0),
+                                 np.zeros(0), np.zeros(0, dtype=np.int32))
+    return _core.UncorrelatedTable(
+        np.ascontiguousarray(edist.energy, dtype=np.float64),
+        tabular_set(edist.energy_out), histogram, angle_energy, adist)
 
 
 def compiled_table(dist):
@@ -173,7 +217,8 @@ def compiled_table(dist):
 
     Returns
     -------
-    ndpp._core.KalbachMannTable or ndpp._core.CorrelatedTable or None
+    ndpp._core.KalbachMannTable, ndpp._core.CorrelatedTable,
+    ndpp._core.UncorrelatedTable, or None
         The table, or None if the distribution has no C++ table
 
     """
@@ -186,6 +231,8 @@ def compiled_table(dist):
         table = kalbach_mann_table(dist)
     elif isinstance(dist, openmc.data.CorrelatedAngleEnergy):
         table = correlated_table(dist)
+    elif isinstance(dist, openmc.data.UncorrelatedAngleEnergy):
+        table = uncorrelated_table(dist)
     else:
         table = None
 

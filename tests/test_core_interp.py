@@ -188,3 +188,61 @@ def test_correlated_table_matches_python(kind):
                 np.testing.assert_array_equal(
                     table.integrate_cm_histogram(Ein, Eouts, 15.9, mus),
                     ref.integrate_cm_histogram(Ein, Eouts, 15.9, mus))
+
+
+@pytest.mark.parametrize('angle', ['isotropic', 'tabular', 'uniform'])
+@pytest.mark.parametrize('energy_interp', [1, 2])
+def test_uncorrelated_table_matches_python(angle, energy_interp):
+    """The C++ uncorrelated table gives the integrals of the Python
+    interpolation followed by the single-energy C++ integration."""
+    from ndpp.integrators import _preprocess_uncorr
+    from ndpp.tables import compiled_table
+
+    rng = np.random.default_rng(5)
+    Eouts = np.array([1e-5, 1e4, 1e5, 5e5, 1e6, 3e6, 2e7])
+    mus = np.linspace(-1., 1., 5)
+    mus_grid = np.linspace(-1., 1., 33)
+    wgts = np.ones((4, 33)) / 33.
+    for trial in range(4):
+        energy = np.array([1e6, 5e6, 2e7])
+        energy_out = []
+        for e in energy:
+            n = int(rng.integers(3, 9))
+            x = np.sort(rng.uniform(0., e / 2, n))
+            x[0] = 0.
+            energy_out.append(openmc.stats.Tabular(
+                x, rng.uniform(0.1, 1., n), 'linear-linear'))
+        edist = openmc.data.ContinuousTabular([3], [energy_interp], energy,
+                                              energy_out)
+        if angle == 'isotropic':
+            adist = None
+        else:
+            a_energy = np.array([1e5, 3e6, 8e6, 2e7])
+            tables = []
+            for _ in a_energy:
+                if angle == 'uniform':
+                    tables.append(openmc.stats.Uniform(-1., 1.))
+                else:
+                    m = int(rng.integers(2, 12))
+                    xs = np.sort(rng.uniform(-1., 1., m))
+                    xs[0], xs[-1] = -1., 1.
+                    tables.append(openmc.stats.Tabular(
+                        xs, rng.uniform(0.1, 1., m), 'linear-linear'))
+            adist = openmc.data.AngleDistribution(a_energy, tables)
+        dist = openmc.data.UncorrelatedAngleEnergy(adist, edist)
+        table = compiled_table(dist)
+        assert table is not None
+        for Ein in np.concatenate((energy, rng.uniform(1e6, 2e7, 6))):
+            ref = _preprocess_uncorr(dist, Ein)
+            np.testing.assert_array_equal(
+                table.integrate_lab_histogram(Ein, Eouts, mus),
+                ref.integrate_lab_histogram(Eouts, mus))
+            np.testing.assert_array_equal(
+                table.integrate_lab_legendre(Ein, Eouts, 3, mus_grid, wgts),
+                ref.integrate_lab_legendre(Eouts, 3, mus_grid, wgts))
+            np.testing.assert_array_equal(
+                table.integrate_cm_legendre(Ein, Eouts, 15.9, 3),
+                ref.integrate_cm_legendre(Ein, Eouts, 15.9, 3))
+            np.testing.assert_array_equal(
+                table.integrate_cm_histogram(Ein, Eouts, 15.9, mus),
+                ref.integrate_cm_histogram(Ein, Eouts, 15.9, mus))

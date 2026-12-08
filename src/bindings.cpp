@@ -880,6 +880,85 @@ private:
   ndpp::CorrelatedTable d_ {};
 };
 
+// Uncorrelated angle-energy data at every tabulated incoming energy
+class UncorrelatedTable {
+public:
+  UncorrelatedTable(const Array1D& energy_energy, const OwnedTabularSet& edist,
+    bool energy_histogram, const Array1D& angle_energy,
+    const OwnedTabularSet& adist)
+    : energy_energy_(to_vector(energy_energy)), edist_(edist),
+      angle_energy_(to_vector(angle_energy)), adist_(adist)
+  {
+    if (energy_energy_.size() < 2 || edist_.size() != energy_energy_.size())
+      throw std::invalid_argument("uncorrelated data needs at least two "
+                                  "incoming energies and an outgoing energy "
+                                  "table for each");
+    if (angle_energy_.size() == 1 || adist_.size() != angle_energy_.size())
+      throw std::invalid_argument("cosine tables need at least two incoming "
+                                  "energies and a table for each (or none "
+                                  "for isotropic scattering)");
+    d_.energy_energy = energy_energy_.data();
+    d_.n_energy_energy = energy_energy_.size();
+    d_.edist = edist_.view();
+    d_.energy_histogram = energy_histogram;
+    d_.angle_energy = angle_energy_.data();
+    d_.n_angle_energy = angle_energy_.size();
+    d_.adist = adist_.view();
+  }
+
+  UncorrelatedTable(const UncorrelatedTable&) = delete;
+  UncorrelatedTable& operator=(const UncorrelatedTable&) = delete;
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, double awr, int order) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    return cm_legendre(d_.at(Ein, work.data()), Ein, Eouts, awr, order);
+  }
+
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    return cm_histogram(d_.at(Ein, work.data()), Ein, Eouts, awr, mus);
+  }
+
+  OutArray integrate_lab_legendre(double Ein, const Array1D& Eouts, int order,
+    const Array1D& mus_grid, const Array2D& wgts) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    const ndpp::Uncorrelated d = d_.at(Ein, work.data());
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    std::vector<double> moments(order + 1);
+    d.angle_moments(ptr_or_null(mus_grid), static_cast<int>(mus_grid.shape(0)),
+      ptr_or_null(wgts), order + 1, moments.data());
+    d.integrate_lab(Eouts.data(), n, moments.data(), order + 1, out.data());
+    return out;
+  }
+
+  OutArray integrate_lab_histogram(
+    double Ein, const Array1D& Eouts, const Array1D& mus) const
+  {
+    std::vector<double> work(d_.workspace_size());
+    const ndpp::Uncorrelated d = d_.at(Ein, work.data());
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> bins(n_mus - 1);
+    d.angle_bins(ptr_or_null(mus), n_mus, bins.data());
+    d.integrate_lab(Eouts.data(), n, bins.data(), n_mus - 1, out.data());
+    return out;
+  }
+
+private:
+  std::vector<double> energy_energy_;
+  OwnedTabularSet edist_;
+  std::vector<double> angle_energy_;
+  OwnedTabularSet adist_;
+  ndpp::UncorrelatedTable d_ {};
+};
+
 } // namespace
 
 //==============================================================================
@@ -1034,4 +1113,18 @@ NB_MODULE(_core, m)
     .def("integrate_lab_histogram", &CorrelatedTable::integrate_lab_histogram,
       "Ein"_a, "Eouts"_a, "mus"_a)
     .def_prop_ro("discrete", &CorrelatedTable::discrete);
+
+  nb::class_<UncorrelatedTable>(m, "UncorrelatedTable")
+    .def(nb::init<const Array1D&, const OwnedTabularSet&, bool, const Array1D&,
+           const OwnedTabularSet&>(),
+      "energy_energy"_a, "edist"_a, "energy_histogram"_a, "angle_energy"_a,
+      "adist"_a)
+    .def("integrate_cm_legendre", &UncorrelatedTable::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &UncorrelatedTable::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
+    .def("integrate_lab_legendre", &UncorrelatedTable::integrate_lab_legendre,
+      "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+    .def("integrate_lab_histogram", &UncorrelatedTable::integrate_lab_histogram,
+      "Ein"_a, "Eouts"_a, "mus"_a);
 }
