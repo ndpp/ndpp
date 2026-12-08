@@ -11,12 +11,14 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/vector.h>
 
 #include "distributions.hpp"
@@ -86,6 +88,27 @@ const double* ptr_or_null(const Array1D& a)
 const double* ptr_or_null(const Array2D& a)
 {
   return (a.shape(0) > 0 && a.shape(1) > 0) ? a.data() : nullptr;
+}
+
+// Optional arrays: None (the quadrature of the lab-frame Legendre
+// integration when every cosine distribution is discrete) is passed to the
+// core as a null pointer and zero points
+using OptArray1D = std::optional<Array1D>;
+using OptArray2D = std::optional<Array2D>;
+
+const double* ptr_or_null(const OptArray1D& a)
+{
+  return a ? ptr_or_null(*a) : nullptr;
+}
+
+const double* ptr_or_null(const OptArray2D& a)
+{
+  return a ? ptr_or_null(*a) : nullptr;
+}
+
+int n_points(const OptArray1D& a)
+{
+  return a ? static_cast<int>(a->shape(0)) : 0;
 }
 
 int n_edges_checked(const Array1D& Eouts)
@@ -211,12 +234,12 @@ public:
   }
 
   OutArray integrate_lab_legendre(const Array1D& Eouts, int order,
-    const Array1D& mus_grid, const Array2D& wgts) const
+    const OptArray1D& mus_grid, const OptArray2D& wgts) const
   {
     int n = n_edges_checked(Eouts);
     auto out = zeros(n - 1, order + 1);
     std::vector<double> moments(order + 1);
-    d_.angle_moments(ptr_or_null(mus_grid), static_cast<int>(mus_grid.shape(0)),
+    d_.angle_moments(ptr_or_null(mus_grid), n_points(mus_grid),
       ptr_or_null(wgts), order + 1, moments.data());
     d_.integrate_lab(Eouts.data(), n, moments.data(), order + 1, out.data());
     return out;
@@ -335,12 +358,12 @@ public:
   }
 
   OutArray integrate_lab_legendre(const Array1D& Eouts, int order,
-    const Array1D& mus_grid, const Array2D& wgts) const
+    const OptArray1D& mus_grid, const OptArray2D& wgts) const
   {
     int n = n_edges_checked(Eouts);
     auto out = zeros(n - 1, order + 1);
     std::vector<double> moments(d_.n_adists * (order + 1));
-    d_.adist_moments(ptr_or_null(mus_grid), static_cast<int>(mus_grid.shape(0)),
+    d_.adist_moments(ptr_or_null(mus_grid), n_points(mus_grid),
       ptr_or_null(wgts), order + 1, moments.data());
     d_.integrate_pieces(Eouts.data(), n, moments.data(), order + 1, out.data());
     return out;
@@ -516,16 +539,16 @@ public:
   }
 
   OutArray integrate_cm_legendre(double Ein, const Array1D& Eouts, int order,
-    const Array1D& mus_grid, const Array2D& wgts) const
+    const OptArray1D& mus_grid, const OptArray2D& wgts) const
   {
     (void)Ein;
     int n = n_edges_checked(Eouts);
     auto out = zeros(n - 1, order + 1);
-    std::vector<double> fmu(mus_grid.shape(0));
+    std::vector<double> fmu(n_points(mus_grid));
     std::vector<double> grid(order + 1);
     d_.integrate_legendre(Eouts.data(), n, order, ptr_or_null(mus_grid),
-      static_cast<int>(mus_grid.shape(0)), ptr_or_null(wgts), out.data(),
-      fmu.data(), grid.data());
+      n_points(mus_grid), ptr_or_null(wgts), out.data(), fmu.data(),
+      grid.data());
     return out;
   }
 
@@ -832,14 +855,17 @@ public:
   }
 
   OutArray integrate_lab_legendre(double Ein, const Array1D& Eouts, int order,
-    const Array1D& mus_grid, const Array2D& wgts) const
+    const OptArray1D& mus_grid, const OptArray2D& wgts) const
   {
+    if (!mus_grid && d_.mu_type != ndpp::ADIST_DISCRETE)
+      throw std::invalid_argument("continuous cosine distributions need the "
+                                  "Legendre quadrature (mus_grid, wgts)");
     Work w(d_);
     const ndpp::Correlated d = w.at(d_, Ein);
     int n = n_edges_checked(Eouts);
     auto out = zeros(n - 1, order + 1);
     std::vector<double> moments(d.n_adists * (order + 1));
-    d.adist_moments(ptr_or_null(mus_grid), static_cast<int>(mus_grid.shape(0)),
+    d.adist_moments(ptr_or_null(mus_grid), n_points(mus_grid),
       ptr_or_null(wgts), order + 1, moments.data());
     d.integrate_pieces(Eouts.data(), n, moments.data(), order + 1, out.data());
     return out;
@@ -924,14 +950,14 @@ public:
   }
 
   OutArray integrate_lab_legendre(double Ein, const Array1D& Eouts, int order,
-    const Array1D& mus_grid, const Array2D& wgts) const
+    const OptArray1D& mus_grid, const OptArray2D& wgts) const
   {
     std::vector<double> work(d_.workspace_size());
     const ndpp::Uncorrelated d = d_.at(Ein, work.data());
     int n = n_edges_checked(Eouts);
     auto out = zeros(n - 1, order + 1);
     std::vector<double> moments(order + 1);
-    d.angle_moments(ptr_or_null(mus_grid), static_cast<int>(mus_grid.shape(0)),
+    d.angle_moments(ptr_or_null(mus_grid), n_points(mus_grid),
       ptr_or_null(wgts), order + 1, moments.data());
     d.integrate_lab(Eouts.data(), n, moments.data(), order + 1, out.data());
     return out;
@@ -1043,7 +1069,7 @@ NB_MODULE(_core, m)
     .def("integrate_cm_histogram", &Uncorrelated::integrate_cm_histogram,
       "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
     .def("integrate_lab_legendre", &Uncorrelated::integrate_lab_legendre,
-      "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+      "Eouts"_a, "order"_a, "mus_grid"_a.none(), "wgts"_a.none())
     .def("integrate_lab_histogram", &Uncorrelated::integrate_lab_histogram,
       "Eouts"_a, "mus"_a);
 
@@ -1071,7 +1097,7 @@ NB_MODULE(_core, m)
     .def("integrate_cm_histogram", &Correlated::integrate_cm_histogram, "Ein"_a,
       "Eouts"_a, "awr"_a, "mus"_a)
     .def("integrate_lab_legendre", &Correlated::integrate_lab_legendre,
-      "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+      "Eouts"_a, "order"_a, "mus_grid"_a.none(), "wgts"_a.none())
     .def("integrate_lab_histogram", &Correlated::integrate_lab_histogram,
       "Eouts"_a, "mus"_a);
 
@@ -1112,7 +1138,7 @@ NB_MODULE(_core, m)
     .def_prop_ro("Eout_max", &TwoBodyFGK::Eout_max)
     .def("kernel", &TwoBodyFGK::kernel, "mus"_a, "Eout"_a)
     .def("integrate_cm_legendre", &TwoBodyFGK::integrate_cm_legendre, "Ein"_a,
-      "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+      "Eouts"_a, "order"_a, "mus_grid"_a.none(), "wgts"_a.none())
     .def("integrate_cm_histogram", &TwoBodyFGK::integrate_cm_histogram, "Ein"_a,
       "Eouts"_a, "mus"_a);
 
@@ -1161,7 +1187,7 @@ NB_MODULE(_core, m)
     .def("integrate_cm_histogram", &CorrelatedTable::integrate_cm_histogram,
       "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
     .def("integrate_lab_legendre", &CorrelatedTable::integrate_lab_legendre,
-      "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+      "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a.none(), "wgts"_a.none())
     .def("integrate_lab_histogram", &CorrelatedTable::integrate_lab_histogram,
       "Ein"_a, "Eouts"_a, "mus"_a)
     .def_prop_ro("discrete", &CorrelatedTable::discrete);
@@ -1176,7 +1202,7 @@ NB_MODULE(_core, m)
     .def("integrate_cm_histogram", &UncorrelatedTable::integrate_cm_histogram,
       "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
     .def("integrate_lab_legendre", &UncorrelatedTable::integrate_lab_legendre,
-      "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+      "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a.none(), "wgts"_a.none())
     .def("integrate_lab_histogram", &UncorrelatedTable::integrate_lab_histogram,
       "Ein"_a, "Eouts"_a, "mus"_a);
 

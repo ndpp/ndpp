@@ -182,6 +182,15 @@ def test_correlated_table_matches_python(kind):
             np.testing.assert_array_equal(
                 table.integrate_lab_legendre(Ein, Eouts, 3, mus_grid, wgts),
                 ref.integrate_lab_legendre(Eouts, 3, mus_grid, wgts))
+            if kind == 'discrete':
+                # Discrete cosines need no quadrature: continuous S(a,b)
+                # tables are integrated with mus_grid = wgts = None
+                np.testing.assert_array_equal(
+                    table.integrate_lab_legendre(Ein, Eouts, 3, None, None),
+                    ref.integrate_lab_legendre(Eouts, 3, mus_grid, wgts))
+            else:
+                with pytest.raises(ValueError):
+                    table.integrate_lab_legendre(Ein, Eouts, 3, None, None)
             if kind != 'discrete':
                 np.testing.assert_array_equal(
                     table.integrate_cm_legendre(Ein, Eouts, 15.9, 3),
@@ -292,3 +301,18 @@ def test_twobody_tar_table_matches_python(angle, q_value):
         np.testing.assert_array_equal(
             table.integrate_cm_histogram(Ein, Eouts, mus),
             ref.integrate_cm_histogram(Ein, Eouts, mus))
+
+
+def test_continuous_sab_call_without_quadrature():
+    """Continuous S(a,b) tables are integrated through integrate() with no
+    Legendre quadrature (their cosines are discrete), as ndpp.Ndpp does."""
+    from ndpp.integrators import integrate
+
+    rng = np.random.default_rng(3)
+    dist = _random_correlated(rng, 'discrete')
+    Eouts = np.array([1e-5, 1e4, 1e5, 5e5, 1e6, 3e6, 2e7])
+    for E in dist.energy:
+        result = integrate(E, dist, Eouts, 'legendre', False, 0.99917, 0.,
+                           0.0253, 0., None, 3, None)
+        assert result.shape == (len(Eouts) - 1, 4)
+        assert result[:, 0].sum() > 0.
