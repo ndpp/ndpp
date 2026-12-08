@@ -12,11 +12,38 @@ energy, significantly increasing the convergence rate.  The project started
 under the Fission Systems and Radiation Transport group at the University of
 Michigan.
 
+This branch is being modernized: NDPP is now a Python package (``ndpp/``)
+that reads nuclear data through OpenMC's data API (``openmc.data``), with
+compiled integration kernels. The original Fortran implementation is in the
+git history (the ``develop`` branch, and this branch before its removal).
+
 ------------
 Installation
 ------------
 
-Detailed installation instructions can be found in the User's Guide.
+NDPP requires Python 3.11+ and the ``openmc`` Python package (its
+``openmc.data`` and ``openmc.stats`` modules; the OpenMC executable is not
+needed). From the repository root::
+
+    pip install .
+
+To build the compiled kernels in place for development::
+
+    pip install -e . --no-build-isolation
+    # or: python setup.py build_ext --inplace
+
+-------
+Testing
+-------
+
+::
+
+    pytest tests            # unit tests and fast regression tests
+    pytest tests --run-slow # also the full neutron regression cases
+
+The regression tests compare against reference results generated with the
+earlier Python implementation (the ``pyndpp`` branch of OpenMC); see
+``tests/reference/README.md``.
 
 ---------------
 Troubleshooting

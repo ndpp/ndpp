@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=64", "wheel", "cython>=3.0", "numpy>=1.24"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ndpp"
+version = "2.0.0.dev0"
+description = "Nuclear Data Pre-Processor: group-wise scattering and fission spectra from OpenMC nuclear data"
+readme = "readme.rst"
+license = {file = "LICENSE"}
+authors = [{name = "Adam Nelson"}]
+requires-python = ">=3.11"
+dependencies = [
+    "openmc",
+    "numpy>=1.24",
+    "scipy",
+    "h5py",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["ndpp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

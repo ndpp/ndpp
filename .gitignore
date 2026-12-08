@@ -7,9 +7,6 @@
 # Compiler python objects
 *.pyc
 
-# ndpp executable
-src/ndpp
-
 # emacs/geany/gedit backups
 *~
 
@@ -19,21 +16,16 @@ src/ndpp
 # Documentation builds
 docs/build
 
-# xml-fortran reader
-src/xml-fortran/xmlreader
-
-# Modules built from XML templates
-src/templates/*.f90
-
 # Sage pre-processed .py files
 jacobian*.py
 
-# Example output files
-examples/basic/1002.82c.g1
-
-examples/basic/ndpp_lib.xml
-
-examples/full/*.g2
-examples/full/ndpp_lib.xml
-
 ndpp.sublime-workspace
+
+# Build products of the Cython extensions
+build/
+ndpp/*.c
+ndpp/*.so
+ndpp/*.html
+*.egg-info/
+__pycache__/
+.pytest_cache/
