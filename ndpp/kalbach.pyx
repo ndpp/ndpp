@@ -1,9 +1,4 @@
-#cython: cdivision=True
-#cython: boundscheck=False
-#cython: nonecheck=False
-#cython: wraparound=False
-#cython: initializedcheck=False
-
+# cython: language_level=3
 r"""Kalbach-Mann correlated energy-angle distributions (ENDF law 44).
 
 At an incoming energy, the distribution is
@@ -15,15 +10,21 @@ At an incoming energy, the distribution is
 
 where :math:`f(E')` is the outgoing energy PDF, :math:`r` the precompound
 fraction, and :math:`a` the angular slope, both tabulated in outgoing energy.
-Kalbach-Mann data is given in the center-of-mass frame and is integrated by
-the routines of :class:`ndpp.energyangledist.EnergyAngle_Cython`.
+Kalbach-Mann data is given in the center-of-mass frame. The computations are
+in the C++ core (``ndpp/core/distributions.hpp``); this module binds them.
 
 """
 
+import numpy as np
+
+from ._core cimport KalbachMann, integrate_cm_legendre, \
+    integrate_cm_histogram
 from .distributions import interpolation_code
 
+include "_arrays.pxi"
 
-cdef class KM(EnergyAngle_Cython):
+
+cdef class KM:
     """Kalbach-Mann distribution at a single incoming energy.
 
     Parameters
@@ -37,61 +38,60 @@ cdef class KM(EnergyAngle_Cython):
         Outgoing energy distribution
 
     """
+    cdef KalbachMann d
+    cdef object _keep
 
     def __init__(self, slope, precompound, edist):
-        # Set our slope, precompound, and edist data
-
-        self.slope_x = slope.x
-        self.slope_y = slope.y
-        self.slope_breakpoints = slope.breakpoints
-        self.slope_interpolation = slope.interpolation
-
-        # The KM slope and precompound have the same x grid, breakpoints, and
-        # interpolation rules, so we dont need to store again
-        self.precompound_y = precompound.y
-
-        self.edist_x = edist.x
-        self.edist_p = edist.p
-        self.edist_interpolation = interpolation_code(edist.interpolation)
-
-        # Set the Eout min and max attributes
-        self.Eout_min = self.edist_x[0]
-        self.Eout_max = self.edist_x[self.edist_x.shape[0] - 1]
+        sx, sy = _f64(slope.x), _f64(slope.y)
+        bp, it = _i64(slope.breakpoints), _i64(slope.interpolation)
+        pre = _f64(precompound.y)
+        ex, ep = _f64(edist.x), _f64(edist.p)
+        self._keep = (sx, sy, bp, it, pre, ex, ep)
+        self.d.slope.x = _dptr(sx)
+        self.d.slope.y = _dptr(sy)
+        self.d.slope.n = sx.shape[0]
+        self.d.slope.breakpoints = _lptr(bp)
+        self.d.slope.interpolation = _lptr(it)
+        self.d.slope.n_regions = bp.shape[0]
+        self.d.precompound = _dptr(pre)
+        self.d.edist.x = _dptr(ex)
+        self.d.edist.p = _dptr(ep)
+        self.d.edist.n = ex.shape[0]
+        self.d.edist.interpolation = interpolation_code(edist.interpolation)
+        self.d.Eout_min = ex[0]
+        self.d.Eout_max = ex[ex.shape[0] - 1]
 
     def __call__(self, double mu, double Eout):
-        return self.eval(mu, Eout)
+        return self.d.eval(mu, Eout)
 
-    cdef double eval(self, double mu, double Eout):
-        # Compute f(Eout) * g(mu, Eout) for the KM distribution
+    def integrate_cm_legendre(self, double Ein, double[::1] Eouts, double awr,
+                              int order):
+        """Legendre moments over each lab-frame outgoing group, indexed by
+        [outgoing group, order]."""
+        out = np.zeros((Eouts.shape[0] - 1, order + 1))
+        y = np.empty(order + 1)
+        cdef double[:, ::1] o = out
+        cdef double[::1] yv = y
+        integrate_cm_legendre(self.d, Ein, &Eouts[0], Eouts.shape[0], awr,
+                              order, &o[0, 0], &yv[0])
+        return out
 
-        cdef double a, r, f_Eout
-        cdef int interp_type
-        cdef size_t idx
-        a = tabulated1d_eval_w_search_params(self.slope_x, self.slope_y,
-                                             self.slope_x.shape[0] - 1,
-                                             self.slope_breakpoints,
-                                             self.slope_interpolation, Eout,
-                                             &idx, &interp_type)
+    def integrate_cm_histogram(self, double Ein, double[::1] Eouts,
+                               double awr, double[::1] mus):
+        """Integrals over each lab-frame outgoing group and cosine bin,
+        indexed by [outgoing group, cosine bin]."""
+        out = np.zeros((Eouts.shape[0] - 1, mus.shape[0] - 1))
+        y = np.empty(mus.shape[0] - 1)
+        cdef double[:, ::1] o = out
+        cdef double[::1] yv = y
+        integrate_cm_histogram(self.d, Ein, &Eouts[0], Eouts.shape[0], awr,
+                               _p1(mus), mus.shape[0], &o[0, 0], &yv[0])
+        return out
 
-        if a == 0.:
-            return 0.
-        else:
-            # The precompound factor is tabulated on the slope's grid, so
-            # reuse the interval found above. At the top point (idx is the
-            # last index) or on a zero-width interval there is nothing to
-            # interpolate between: take the tabulated value.
-            if (idx + 1 >= <size_t>self.slope_x.shape[0] or
-                    self.slope_x[idx + 1] <= self.slope_x[idx]):
-                r = self.precompound_y[idx]
-            else:
-                r = fast_tabulated1d_eval(Eout, self.slope_x[idx],
-                                          self.slope_x[idx + 1],
-                                          self.precompound_y[idx],
-                                          self.precompound_y[idx + 1],
-                                          interp_type)
+    def integrate_lab_legendre(self, Eouts, order, mus_grid, wgts):
+        """Kalbach-Mann data is always in the center-of-mass frame."""
+        return None
 
-            f_Eout = tabular_eval(self.edist_x, self.edist_p,
-                                  self.edist_x.shape[0] - 1,
-                                  self.edist_interpolation, Eout)
-            return f_Eout * 0.5 * a / sinh(a) * (cosh(a * mu) +
-                                                 r * sinh(a * mu))
+    def integrate_lab_histogram(self, Eouts, mus):
+        """Kalbach-Mann data is always in the center-of-mass frame."""
+        return None

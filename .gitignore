@@ -41,6 +41,7 @@ ndpp.sublime-workspace
 # Build products of the Cython extensions
 build/
 ndpp/*.c
+ndpp/*.cpp
 ndpp/*.so
 ndpp/*.html
 *.egg-info/

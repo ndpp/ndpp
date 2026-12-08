@@ -13,17 +13,20 @@ under the Fission Systems and Radiation Transport group at the University of
 Michigan.
 
 This branch is being modernized: NDPP is now a Python package (``ndpp/``)
-that reads nuclear data through OpenMC's data API (``openmc.data``), with
-compiled integration kernels. The original Fortran implementation is kept in
-``legacy/`` for reference.
+that reads nuclear data through OpenMC's data API (``openmc.data``). The
+integration kernels are a header-only C++ library in ``ndpp/core``, written
+so that it can later be compiled for GPUs (plain data structs, templates
+instead of virtual functions, no allocation or exceptions in the kernels);
+thin Cython modules bind it to Python. The original Fortran implementation is
+kept in ``legacy/`` for reference.
 
 ------------
 Installation
 ------------
 
-NDPP requires Python 3.11+ and the ``openmc`` Python package (its
-``openmc.data`` and ``openmc.stats`` modules; the OpenMC executable is not
-needed). From the repository root::
+NDPP requires Python 3.11+, a C++17 compiler, and the ``openmc`` Python
+package (its ``openmc.data`` and ``openmc.stats`` modules; the OpenMC
+executable is not needed). From the repository root::
 
     pip install .
 
