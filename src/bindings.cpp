@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -25,6 +26,7 @@
 #include "energyangle.hpp"
 #include "freegas.hpp"
 #include "freegas_sab.hpp"
+#include "reaction.hpp"
 #include "tables.hpp"
 #include "twobody_tar.hpp"
 #include "unitbase.hpp"
@@ -790,6 +792,9 @@ public:
     return nb::make_tuple(x, p);
   }
 
+  // The core table, for ReactionTable
+  const ndpp::KalbachMannTable& view() const { return d_; }
+
 private:
   std::vector<double> energy_;
   OwnedTabularSet edist_;
@@ -885,6 +890,9 @@ public:
     return out;
   }
 
+  // The core table, for ReactionTable
+  const ndpp::CorrelatedTable& view() const { return d_; }
+
 private:
   // Workspace of one interpolation
   struct Work {
@@ -977,6 +985,9 @@ public:
     return out;
   }
 
+  // The core table, for ReactionTable
+  const ndpp::UncorrelatedTable& view() const { return d_; }
+
 private:
   std::vector<double> energy_energy_;
   OwnedTabularSet edist_;
@@ -1031,11 +1042,297 @@ public:
     return out;
   }
 
+  // The core table, for ReactionTable
+  const ndpp::TwoBodyTARTable& view() const { return d_; }
+
 private:
   std::vector<double> energy_;
   OwnedTabularSet adist_;
   ndpp::TwoBodyTARTable d_ {};
 };
+
+//==============================================================================
+// Reactions and the adaptive incoming energy grid
+// N-body phase space data
+class NBodyTable {
+public:
+  NBodyTable(double total_mass, double awr, double q_value, int n_particles)
+  {
+    if (n_particles < 3 || n_particles > 5)
+      throw std::invalid_argument("3, 4, or 5 particles are supported");
+    d_.total_mass = total_mass;
+    d_.awr = awr;
+    d_.q_value = q_value;
+    d_.n_particles = n_particles;
+  }
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, double awr, int order) const
+  {
+    return cm_legendre(d_.at(Ein), Ein, Eouts, awr, order);
+  }
+
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
+  {
+    return cm_histogram(d_.at(Ein), Ein, Eouts, awr, mus);
+  }
+
+  OutArray integrate_lab_legendre(double Ein, const Array1D& Eouts, int order,
+    const OptArray1D& /*mus_grid*/, const OptArray2D& /*wgts*/) const
+  {
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    std::vector<double> grid(order + 1);
+    d_.at(Ein).integrate_lab(
+      Eouts.data(), n, nullptr, 0, order + 1, out.data(), grid.data());
+    return out;
+  }
+
+  OutArray integrate_lab_histogram(
+    double Ein, const Array1D& Eouts, const Array1D& mus) const
+  {
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> grid(n_mus - 1);
+    d_.at(Ein).integrate_lab(Eouts.data(), n, ptr_or_null(mus), n_mus,
+      n_mus - 1, out.data(), grid.data());
+    return out;
+  }
+
+  const ndpp::NBodyTable& view() const { return d_; }
+
+private:
+  ndpp::NBodyTable d_ {};
+};
+
+//==============================================================================
+
+// Storage for an ndpp::Function1D
+class Function1D {
+public:
+  // A tabulated function
+  explicit Function1D(const OwnedTabulated1D& tabulated)
+    : tabulated_(std::make_unique<OwnedTabulated1D>(tabulated))
+  {
+    f_.kind = ndpp::Function1D::TABULATED;
+    f_.tabulated = tabulated_->view();
+  }
+
+  // A polynomial with coefficients coef (lowest order first), evaluated at
+  // off + scl * x
+  Function1D(const Array1D& coef, double off, double scl)
+    : coef_(to_vector(coef))
+  {
+    if (coef_.empty())
+      throw std::invalid_argument("a polynomial needs a coefficient");
+    f_.kind = ndpp::Function1D::POLYNOMIAL;
+    f_.coef = coef_.data();
+    f_.n_coef = coef_.size();
+    f_.off = off;
+    f_.scl = scl;
+  }
+
+  Function1D(const Function1D&) = delete;
+  Function1D& operator=(const Function1D&) = delete;
+
+  double operator()(double x) const { return f_(x); }
+  const ndpp::Function1D& view() const { return f_; }
+
+private:
+  std::unique_ptr<OwnedTabulated1D> tabulated_;
+  std::vector<double> coef_;
+  ndpp::Function1D f_ {};
+};
+
+// A reaction product's data for the C++ driver: the cross section, the
+// yield, and the distributions (the *Table classes) with their
+// applicabilities. The Python objects passed in are kept alive by this one.
+class ReactionTable {
+public:
+  ReactionTable(const OwnedTabulated1D& xs, nb::object yield,
+    nb::list distributions, nb::list applicability, bool center_of_mass,
+    double q_value)
+    : xs_(xs), yield_(yield), distributions_(distributions),
+      applicability_(applicability)
+  {
+    const std::size_t n = nb::len(distributions);
+    if (n == 0)
+      throw std::invalid_argument("a reaction needs a distribution");
+    if (n > 1 && nb::len(applicability) != n)
+      throw std::invalid_argument("one applicability is needed per "
+                                  "distribution");
+    for (std::size_t d = 0; d < n; ++d) {
+      nb::handle h = distributions[d];
+      ndpp::DistributionTable t {};
+      if (nb::isinstance<KalbachMannTable>(h)) {
+        t.kind = ndpp::DistributionTable::KALBACH_MANN;
+        t.kalbach_mann = nb::cast<const KalbachMannTable&>(h).view();
+      } else if (nb::isinstance<CorrelatedTable>(h)) {
+        t.kind = ndpp::DistributionTable::CORRELATED;
+        t.correlated = nb::cast<const CorrelatedTable&>(h).view();
+      } else if (nb::isinstance<UncorrelatedTable>(h)) {
+        t.kind = ndpp::DistributionTable::UNCORRELATED;
+        t.uncorrelated = nb::cast<const UncorrelatedTable&>(h).view();
+      } else if (nb::isinstance<NBodyTable>(h)) {
+        t.kind = ndpp::DistributionTable::N_BODY;
+        t.n_body = nb::cast<const NBodyTable&>(h).view();
+      } else if (nb::isinstance<TwoBodyTARTable>(h)) {
+        t.kind = ndpp::DistributionTable::TWO_BODY;
+        t.two_body = nb::cast<const TwoBodyTARTable&>(h).view();
+      } else {
+        throw std::invalid_argument("unsupported distribution table");
+      }
+      dist_.push_back(t);
+    }
+    for (std::size_t d = 0; n > 1 && d < n; ++d)
+      app_.push_back(nb::cast<const Function1D&>(applicability[d]).view());
+
+    r_.xs = xs_.view();
+    r_.yield = nb::cast<const Function1D&>(yield).view();
+    r_.distribution = dist_.data();
+    r_.applicability = app_.empty() ? nullptr : app_.data();
+    r_.n_distribution = static_cast<int>(n);
+    r_.center_of_mass = center_of_mass;
+    r_.q_value = q_value;
+  }
+
+  ReactionTable(const ReactionTable&) = delete;
+  ReactionTable& operator=(const ReactionTable&) = delete;
+
+  const ndpp::ReactionTable& view() const { return r_; }
+
+private:
+  OwnedTabulated1D xs_;
+  nb::object yield_;
+  nb::list distributions_;
+  nb::list applicability_;
+  std::vector<ndpp::DistributionTable> dist_;
+  std::vector<ndpp::Function1D> app_;
+  ndpp::ReactionTable r_ {};
+};
+
+// Settings of a calculation, from the arrays given by Python
+struct OwnedSettings {
+  ndpp::Settings s {};
+
+  OwnedSettings(const Array1D& Eouts, bool legendre, int order,
+    const OptArray1D& mus, const OptArray1D& mus_grid, const OptArray2D& wgts,
+    double awr, double kT, double freegas_cutoff, bool freegas_exact,
+    double freegas_tolerance)
+  {
+    s.Eouts = Eouts.data();
+    s.n_edges = n_edges_checked(Eouts);
+    s.legendre = legendre;
+    s.order = order;
+    s.mus = ptr_or_null(mus);
+    s.n_mus = n_points(mus);
+    s.mus_grid = ptr_or_null(mus_grid);
+    s.n_grid = n_points(mus_grid);
+    s.wgts = ptr_or_null(wgts);
+    s.awr = awr;
+    s.kT = kT;
+    s.freegas_cutoff = freegas_cutoff;
+    s.freegas_exact = freegas_exact;
+    s.freegas_tolerance = freegas_tolerance;
+    if (legendre && order < 0)
+      throw std::invalid_argument("order must be non-negative");
+    if (!legendre && s.n_mus < 2)
+      throw std::invalid_argument("at least two cosine bin edges needed");
+    if (legendre && mus_grid && wgts &&
+        (wgts->shape(0) != mus_grid->shape(0) ||
+          static_cast<int>(wgts->shape(1)) != order + 1))
+      throw std::invalid_argument("wgts must have shape (len(mus_grid), "
+                                  "order + 1)");
+  }
+};
+
+// Raised when the C++ driver cannot evaluate a reaction (the Python driver
+// is used instead)
+struct DriverUnsupported : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+// Results of a reaction at one incoming energy (do_by_rxn)
+OutArray evaluate_reaction(const ReactionTable& r, double Ein,
+  const Array1D& Eouts, bool legendre, int order, const OptArray1D& mus,
+  const OptArray1D& mus_grid, const OptArray2D& wgts, double awr, double kT,
+  double freegas_cutoff, bool freegas_exact, double freegas_tolerance)
+{
+  OwnedSettings os(Eouts, legendre, order, mus, mus_grid, wgts, awr, kT,
+    freegas_cutoff, freegas_exact, freegas_tolerance);
+  const ndpp::Settings& s = os.s;
+  std::vector<double> work(r.view().workspace_size(s));
+  std::vector<int> iwork(r.view().int_workspace_size() + 1);
+  auto out = zeros(s.n_groups(), s.n_angle());
+  const int status =
+    r.view().evaluate(Ein, s, work.data(), iwork.data(), out.data());
+  if (status == ndpp::EVAL_NONFINITE)
+    throw std::domain_error("non-finite integrated distribution");
+  if (status != ndpp::EVAL_OK)
+    throw DriverUnsupported("the reaction needs the Python driver");
+  return out;
+}
+
+// Adaptive grids of a reaction on each interval of Ein_grid (the
+// evaluators._linearizer of each interval), computed in parallel. Returns
+// the concatenated energies and results (shape (n, groups, angle)), in
+// interval order, as the Python driver gathers them.
+nb::tuple linearize_reaction(const ReactionTable& r, const Array1D& Ein_grid,
+  double tolerance, double min_rel_threshold, int num_threads,
+  const Array1D& Eouts, bool legendre, int order, const OptArray1D& mus,
+  const OptArray1D& mus_grid, const OptArray2D& wgts, double awr, double kT,
+  double freegas_cutoff, bool freegas_exact, double freegas_tolerance)
+{
+  OwnedSettings os(Eouts, legendre, order, mus, mus_grid, wgts, awr, kT,
+    freegas_cutoff, freegas_exact, freegas_tolerance);
+  const ndpp::Settings s = os.s;
+  const ndpp::ReactionTable rt = r.view();
+  const long n_intervals = static_cast<long>(Ein_grid.shape(0)) - 1;
+  if (n_intervals < 1)
+    throw std::invalid_argument("at least two incoming energies needed");
+  const double* E = Ein_grid.data();
+
+  std::vector<std::vector<double>> energies(n_intervals), results(n_intervals);
+  std::vector<int> status(n_intervals, ndpp::EVAL_OK);
+  {
+    nb::gil_scoped_release release;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
+#endif
+    for (long e = 0; e < n_intervals; ++e) {
+      status[e] = ndpp::linearize(rt, s, E[e], E[e + 1], tolerance,
+        min_rel_threshold, energies[e], results[e]);
+    }
+  }
+  (void)num_threads;
+  for (long e = 0; e < n_intervals; ++e) {
+    if (status[e] == ndpp::EVAL_NONFINITE)
+      throw std::domain_error("non-finite integrated distribution");
+    if (status[e] != ndpp::EVAL_OK)
+      throw DriverUnsupported("the reaction needs the Python driver");
+  }
+
+  std::size_t n = 0;
+  for (const auto& en : energies)
+    n += en.size();
+  const std::size_t ng = s.n_groups(), na = s.n_angle();
+  auto* E_out = new double[n];
+  auto* R_out = new double[n * ng * na];
+  std::size_t k = 0;
+  for (long e = 0; e < n_intervals; ++e) {
+    std::copy(energies[e].begin(), energies[e].end(), E_out + k);
+    std::copy(results[e].begin(), results[e].end(), R_out + k * ng * na);
+    k += energies[e].size();
+  }
+  nb::capsule e_owner(
+    E_out, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  nb::capsule r_owner(
+    R_out, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  return nb::make_tuple(
+    OutArray(E_out, {n}, e_owner), OutArray(R_out, {n, ng, na}, r_owner));
+}
 
 } // namespace
 
@@ -1212,5 +1509,37 @@ NB_MODULE(_core, m)
     .def("integrate_cm_legendre", &TwoBodyTARTable::integrate_cm_legendre,
       "Ein"_a, "Eouts"_a, "order"_a)
     .def("integrate_cm_histogram", &TwoBodyTARTable::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "mus"_a);
+
+  nb::class_<Function1D>(m, "Function1D")
+    .def(nb::init<const OwnedTabulated1D&>(), "tabulated"_a)
+    .def(nb::init<const Array1D&, double, double>(), "coef"_a, "off"_a, "scl"_a)
+    .def("__call__", &Function1D::operator(), "x"_a);
+  nb::class_<ReactionTable>(m, "ReactionTable")
+    .def(nb::init<const OwnedTabulated1D&, nb::object, nb::list, nb::list, bool,
+           double>(),
+      "xs"_a, "yield_"_a, "distributions"_a, "applicability"_a,
+      "center_of_mass"_a, "q_value"_a);
+  nb::exception<DriverUnsupported>(m, "DriverUnsupported");
+  m.def("evaluate_reaction", &evaluate_reaction, "reaction"_a, "Ein"_a,
+    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
+    "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
+    "freegas_tolerance"_a);
+  m.def("linearize_reaction", &linearize_reaction, "reaction"_a, "Ein_grid"_a,
+    "tolerance"_a, "min_rel_threshold"_a, "num_threads"_a, "Eouts"_a,
+    "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
+    "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
+    "freegas_tolerance"_a);
+
+  nb::class_<NBodyTable>(m, "NBodyTable")
+    .def(nb::init<double, double, double, int>(), "total_mass"_a, "awr"_a,
+      "q_value"_a, "n_particles"_a)
+    .def("integrate_cm_legendre", &NBodyTable::integrate_cm_legendre, "Ein"_a,
+      "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &NBodyTable::integrate_cm_histogram, "Ein"_a,
+      "Eouts"_a, "awr"_a, "mus"_a)
+    .def("integrate_lab_legendre", &NBodyTable::integrate_lab_legendre, "Ein"_a,
+      "Eouts"_a, "order"_a, "mus_grid"_a.none(), "wgts"_a.none())
+    .def("integrate_lab_histogram", &NBodyTable::integrate_lab_histogram,
       "Ein"_a, "Eouts"_a, "mus"_a);
 }

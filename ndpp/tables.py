@@ -267,6 +267,13 @@ def compiled_table(dist):
         table = correlated_table(dist)
     elif isinstance(dist, openmc.data.UncorrelatedAngleEnergy):
         table = uncorrelated_table(dist)
+    elif isinstance(dist, openmc.data.NBodyPhaseSpace):
+        if dist.n_particles in (3, 4, 5):
+            table = _core.NBodyTable(
+                float(dist.total_mass), float(dist.atomic_weight_ratio),
+                float(dist.q_value), int(dist.n_particles))
+        else:
+            table = None
     else:
         table = None
 
@@ -305,3 +312,100 @@ def _store(key, dist, table):
         del _CACHE[k]
     _CACHE[key] = (weakref.ref(dist), table)
     return table
+
+
+def _tabulated1d(f):
+    """An openmc.data.Tabulated1D as ndpp._core.Tabulated1D."""
+    return _core.Tabulated1D(
+        np.ascontiguousarray(f.x, dtype=np.float64),
+        np.ascontiguousarray(f.y, dtype=np.float64),
+        np.ascontiguousarray(f.breakpoints, dtype=np.int64),
+        np.ascontiguousarray(f.interpolation, dtype=np.int64))
+
+
+def function1d(f):
+    """Convert a function of incoming energy to the C++ core.
+
+    Parameters
+    ----------
+    f : openmc.data.Function1D
+        Function to convert
+
+    Returns
+    -------
+    ndpp._core.Function1D or None
+        The function, or None unless it is an openmc.data.Tabulated1D or an
+        openmc.data.Polynomial
+
+    """
+    if type(f) is openmc.data.Tabulated1D:
+        return _core.Function1D(_tabulated1d(f))
+    if type(f) is openmc.data.Polynomial:
+        # numpy evaluates a Polynomial at off + scl * x, then by Horner's
+        # rule
+        off, scl = np.polynomial.polyutils.mapparms(f.domain, f.window)
+        return _core.Function1D(np.ascontiguousarray(f.coef,
+                                                     dtype=np.float64),
+                                float(off), float(scl))
+    return None
+
+
+def is_two_body(dist):
+    """Whether integrators.integrate treats a distribution as two-body
+    scattering."""
+    return isinstance(dist, openmc.data.UncorrelatedAngleEnergy) and \
+        (dist.energy is None or
+         isinstance(dist.energy, openmc.data.LevelInelastic))
+
+
+def reaction_table(rxn, product, xs, awr):
+    """Convert a reaction product to the C++ driver.
+
+    Parameters
+    ----------
+    rxn : openmc.data.Reaction
+        Reaction
+    product : openmc.data.Product
+        Outgoing neutron
+    xs : openmc.data.Tabulated1D
+        Reaction cross section at the temperature of interest
+    awr : float
+        Atomic weight ratio of the target
+
+    Returns
+    -------
+    ndpp._core.ReactionTable or None
+        The reaction, or None if any of its data has no C++ representation
+
+    """
+    if type(xs) is not openmc.data.Tabulated1D:
+        return None
+    yield_ = function1d(product.yield_)
+    if yield_ is None:
+        return None
+    dists = []
+    for dist in product.distribution:
+        if is_two_body(dist):
+            table = compiled_twobody_table(dist, awr, rxn.q_reaction)
+        else:
+            table = compiled_table(dist)
+        if table is None:
+            return None
+        dists.append(table)
+    # As evaluators.do_by_rxn, the applicabilities are used only when there
+    # is more than one; otherwise each distribution has a weight of one
+    applicability = []
+    if len(product.applicability) > 1:
+        if len(product.applicability) != len(dists):
+            return None
+        for a in product.applicability:
+            f = function1d(a)
+            if f is None:
+                return None
+            applicability.append(f)
+    elif len(dists) > 1:
+        one = _core.Function1D(np.ones(1), 0., 1.)
+        applicability = [one] * len(dists)
+    return _core.ReactionTable(_tabulated1d(xs), yield_, dists, applicability,
+                               bool(rxn.center_of_mass),
+                               float(rxn.q_reaction))

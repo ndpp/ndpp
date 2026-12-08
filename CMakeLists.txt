@@ -43,6 +43,12 @@ if(NDPP_BUILD_PYTHON)
   nanobind_add_module(_core NB_STATIC src/bindings.cpp)
   target_link_libraries(_core PRIVATE ndpp_core)
 
+  # OpenMP parallelizes the incoming energy grid of a reaction
+  find_package(OpenMP COMPONENTS CXX)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(_core PRIVATE OpenMP::OpenMP_CXX)
+  endif()
+
   # Build the module inside the package directory, so that an in-place
   # editable install (pip install -e . -Ceditable.mode=inplace) can import it
   set_target_properties(_core PROPERTIES

@@ -36,6 +36,11 @@ from .evaluators import *
 from .evaluators import _sab_table
 from .twobody_fgk import set_freegas_method
 from .sparsescatter import *
+from . import _core
+from . import evaluators as _evaluators
+from .tables import reaction_table
+from .twobody_fgk import freegas_uses_cxs
+from .integrators import _FREEGAS_TOLERANCE
 
 
 # Options for output scatter_formats for scattering angle distributions
@@ -779,6 +784,80 @@ class Ndpp(object):
         self.elastic[strT] = results
         self.elastic[strT] = SparseScatters(self.elastic[strT])
 
+    def _linearize(self, inputs, func_args):
+        """Tabulate a reaction product on adaptive incoming energy grids.
+
+        The C++ driver (:func:`ndpp._core.linearize_reaction`) is used when
+        all of the reaction's data has a C++ representation (see
+        :func:`ndpp.tables.reaction_table`) and the adaptive linearizer is in
+        use; otherwise, or if it cannot evaluate some incoming energy,
+        :func:`linearizer_wrapper` is run for each interval, in a process
+        pool if :attr:`num_threads` is positive. Both give the same
+        results.
+
+        Parameters
+        ----------
+        inputs : list of tuple
+            Arguments of :func:`linearizer_wrapper` for each interval of the
+            initial grid
+        func_args : tuple
+            Arguments of :func:`do_by_rxn` after the incoming energy
+
+        Returns
+        -------
+        list of numpy.ndarray of float
+            Incoming energies of each interval (or of all, concatenated)
+        list of numpy.ndarray of SparseScatter
+            Results at those energies
+
+        """
+        awr, rxn, product, _, kT, mu_bins, xs_func, freegas_cutoff, \
+            mus_grid, wgts = func_args
+        table = None
+        if _evaluators._linearizer is _evaluators.ADAPTIVE_LINEARIZER:
+            table = reaction_table(rxn, product, xs_func, awr)
+        if table is not None:
+            # The initial grid is the union of the intervals' end points
+            Ein_grid = np.array([inp[0][0] for inp in inputs] +
+                                [inputs[-1][0][-1]], dtype=np.float64)
+            legendre = self.scatter_format == 'legendre'
+            try:
+                energy, data = _core.linearize_reaction(
+                    table, Ein_grid, self.tolerance,
+                    self.minimum_relative_threshold,
+                    max(self.num_threads, 1),
+                    np.ascontiguousarray(self.group_edges, dtype=np.float64),
+                    legendre, self.order if legendre else 0, mu_bins,
+                    mus_grid, wgts, awr, kT, freegas_cutoff,
+                    freegas_uses_cxs(), _FREEGAS_TOLERANCE)
+            except (_core.DriverUnsupported, ValueError):
+                # The Python driver handles it (and reports any error)
+                pass
+            else:
+                results = np.empty(len(energy), dtype=object)
+                for k in range(len(energy)):
+                    results[k] = SparseScatter(
+                        data[k], self.minimum_relative_threshold,
+                        self.scatter_format)
+                return [energy], [results]
+
+        grid = [None] * len(inputs)
+        results = [None] * len(inputs)
+        if self.num_threads < 1:
+            for e, in_data in enumerate(inputs):
+                grid[e], results[e] = linearizer_wrapper(in_data)
+        else:
+            p = _pool(self.num_threads)
+            output = p.map(linearizer_wrapper, inputs)
+            p.close()
+            # output contains a 2-tuple for every parallelized bin;
+            # the first entry in the tuple is the energy grid, and the second
+            # is the results array
+            for e in range(len(inputs)):
+                grid[e] = output[e][0]
+                results[e] = output[e][1]
+        return grid, results
+
     def _compute_elastic(self, kT, strT):
         """Compute the pre-processed energy-angle data from the elastic
         scattering reaction of an IncidentNeutron dataset.
@@ -884,22 +963,9 @@ class Ndpp(object):
         inputs = [(Ein_grid[e: e + 2],) + linearize_args
                   for e in range(len(Ein_grid) - 1)]
 
-        # Run in serial or parallel mode
-        grid = [None] * len(inputs)
-        results = [None] * len(inputs)
-        if self.num_threads < 1:
-            for e, in_data in enumerate(inputs):
-                grid[e], results[e] = linearizer_wrapper(in_data)
-        else:
-            p = _pool(self.num_threads)
-            output = p.map(linearizer_wrapper, inputs)
-            p.close()
-            # output contains a 2-tuple for every parallelized bin;
-            # the first entry in the tuple is the energy grid, and the second
-            # is the results array. We need to separate and combine these
-            for e in range(len(inputs)):
-                grid[e] = output[e][0]
-                results[e] = output[e][1]
+        # Run in C++ where the data allows, else in serial or parallel
+        # Python mode
+        grid, results = self._linearize(inputs, func_args)
 
         # Reverse what we did to the group structure
         if self.group_edges[0] == 0.:
@@ -1038,23 +1104,9 @@ class Ndpp(object):
                 inputs = [(Ein_grid[e: e + 2],) + linearize_args
                           for e in range(len(Ein_grid) - 1)]
 
-                # Run in serial or parallel mode
-                grid = [None] * len(inputs)
-                results = [None] * len(inputs)
-                if self.num_threads < 1:
-                    for e, in_data in enumerate(inputs):
-                        grid[e], results[e] = linearizer_wrapper(in_data)
-                else:
-                    p = _pool(self.num_threads)
-                    output = p.map(linearizer_wrapper, inputs)
-                    p.close()
-                    # output contains a 2-tuple for every parallelized bin;
-                    # the first entry in the tuple is the energy grid, and the
-                    # 2nd is the results array. We need to separate and combine
-                    # these
-                    for e in range(len(inputs)):
-                        grid[e] = output[e][0]
-                        results[e] = output[e][1]
+                # Run in C++ where the data allows, else in serial or parallel
+                # Python mode
+                grid, results = self._linearize(inputs, func_args)
 
                 # Now lets combine our grids together
                 rxn_grids[r] = np.concatenate(grid)

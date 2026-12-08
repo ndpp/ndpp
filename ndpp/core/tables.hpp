@@ -416,4 +416,39 @@ struct TwoBodyTARTable {
   }
 };
 
+//==============================================================================
+// N-body phase space
+//==============================================================================
+
+// N-body phase space (ENDF law 6), whose parameters depend on the incoming
+// energy through the kinematics only
+struct NBodyTable {
+  double total_mass; // total mass of the particles, in neutron masses
+  double awr;
+  double q_value;
+  int n_particles; // 3, 4, or 5
+
+  // The distribution at incoming energy Ein (ndpp.nbody.NBody)
+  NDPP_HD NBody at(double Ein) const
+  {
+    const double Ap = total_mass;
+    NBody d;
+    d.Emax = (Ap - 1.) / Ap * (awr / (awr + 1.) * Ein + q_value);
+    d.Estar = Ein * (1. / (awr + 1.));
+    if (n_particles == 3) {
+      d.C = 4. / (PI * (d.Emax * d.Emax));
+      d.exponent = 0.5;
+    } else if (n_particles == 4) {
+      d.C = 105. / (32. * std::sqrt(std::pow(d.Emax, 7.)));
+      d.exponent = 2.;
+    } else {
+      d.C = 256. / (14. * PI * std::pow(d.Emax, 5.));
+      d.exponent = 3.5;
+    }
+    d.Eout_min = 0.;
+    d.Eout_max = d.Emax;
+    return d;
+  }
+};
+
 } // namespace ndpp
