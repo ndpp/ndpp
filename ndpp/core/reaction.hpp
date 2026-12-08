@@ -327,6 +327,10 @@ struct ReactionTable {
   bool center_of_mass;
   double q_value;
 
+  // Shape of the results and their angular representation
+  NDPP_HD int n_angle(const Settings& s) const { return s.n_angle(); }
+  NDPP_HD bool legendre(const Settings& s) const { return s.legendre; }
+
   NDPP_HD std::size_t workspace_size(const Settings& s) const
   {
     std::size_t m = 0;
@@ -397,6 +401,121 @@ struct ReactionTable {
 };
 
 //==============================================================================
+// Fission spectra
+//==============================================================================
+
+// One fission neutron product: its yield, its distributions with their
+// applicabilities, and the column of the results it adds to (1 for prompt or
+// total, 2 + i for delayed group i)
+struct ChiProduct {
+  int column;
+  Function1D yield;
+  const DistributionTable* distribution;
+  const Function1D* applicability; // used when there is more than one
+  int n_distribution;
+};
+
+// The fission neutron spectra of a reaction, as evaluators.do_chi: results
+// are indexed by [outgoing group, spectrum] with the spectra ordered total,
+// prompt, then each delayed group, and each spectrum integrated over all lab
+// cosines
+struct ChiTable {
+  const ChiProduct* product;
+  int n_product;
+  int n_delayed;
+  bool center_of_mass;
+  double q_value;
+
+  NDPP_HD int n_angle(const Settings&) const { return 2 + n_delayed; }
+  NDPP_HD bool legendre(const Settings&) const { return false; }
+
+  NDPP_HD std::size_t workspace_size(const Settings& s) const
+  {
+    const Settings h = histogram(s, nullptr);
+    std::size_t m = 0;
+    for (int p = 0; p < n_product; ++p) {
+      for (int d = 0; d < product[p].n_distribution; ++d) {
+        const std::size_t w = product[p].distribution[d].workspace_size(h);
+        if (w > m)
+          m = w;
+      }
+    }
+    return m + static_cast<std::size_t>(s.n_groups());
+  }
+
+  NDPP_HD std::size_t int_workspace_size() const
+  {
+    std::size_t m = 0;
+    for (int p = 0; p < n_product; ++p) {
+      for (int d = 0; d < product[p].n_distribution; ++d) {
+        const std::size_t w = product[p].distribution[d].int_workspace_size();
+        if (w > m)
+          m = w;
+      }
+    }
+    return m;
+  }
+
+  NDPP_HD int evaluate(
+    double Ein, const Settings& s, double* work, int* iwork, double* out) const
+  {
+    // The distributions are integrated over the single cosine bin [-1, 1]
+    const double all_mu[2] = {-1., 1.};
+    const Settings h = histogram(s, all_mu);
+    const int ng = s.n_groups(), nc = 2 + n_delayed;
+    for (int i = 0; i < ng * nc; ++i)
+      out[i] = 0.;
+
+    double* unnorm = work;
+    double* dist_work = work + ng;
+    for (int p = 0; p < n_product; ++p) {
+      const ChiProduct& prod = product[p];
+      const int c = prod.column;
+      for (int d = 0; d < prod.n_distribution; ++d) {
+        const double app =
+          prod.n_distribution > 1 ? prod.applicability[d](Ein) : 1.;
+        const int status = prod.distribution[d].integrate(
+          Ein, center_of_mass, q_value, h, dist_work, iwork, unnorm);
+        if (status != EVAL_OK)
+          return status;
+        const double norm = pairwise_sum(unnorm, ng);
+        for (int g = 0; g < ng; ++g) {
+          if (!std::isfinite(unnorm[g]))
+            return EVAL_NONFINITE;
+        }
+        if (norm > 0.) {
+          for (int g = 0; g < ng; ++g)
+            out[g * nc + c] += app * unnorm[g] / norm;
+        }
+      }
+      // Weight the spectrum (all of the product's distributions, and any
+      // earlier product of the same column) by the yield
+      const double y = prod.yield(Ein);
+      for (int g = 0; g < ng; ++g)
+        out[g * nc + c] *= y;
+    }
+    // The total is the sum of the prompt and delayed spectra
+    for (int g = 0; g < ng; ++g)
+      out[g * nc] = pairwise_sum(out + g * nc + 1, nc - 1);
+    return EVAL_OK;
+  }
+
+private:
+  // The settings for integrating over all lab cosines
+  NDPP_HD static Settings histogram(const Settings& s, const double* all_mu)
+  {
+    Settings h = s;
+    h.legendre = false;
+    h.mus = all_mu;
+    h.n_mus = 2;
+    h.mus_grid = nullptr;
+    h.n_grid = 0;
+    h.wgts = nullptr;
+    return h;
+  }
+};
+
+//==============================================================================
 // Adaptive incoming energy grid
 //==============================================================================
 
@@ -450,15 +569,18 @@ NDPP_HD inline bool interpolation_fails(const double* low, const double* high,
 // (evaluators._DE_REL_THRESH)
 inline constexpr double DE_REL_THRESHOLD = 1e-5;
 
-// Tabulate a reaction on [E_lo, E_hi], bisecting intervals until linear
-// interpolation is within the tolerance, as evaluators._linearizer does for
-// a two-point initial grid. Appends the energies (increasing) to energy and
-// their results to results. Host code: it allocates as the grid grows.
-inline int linearize(const ReactionTable& r, const Settings& s, double E_lo,
-  double E_hi, double tolerance, double min_rel_threshold,
-  std::vector<double>& energy, std::vector<double>& results)
+// Tabulate a reaction (ReactionTable or ChiTable) on [E_lo, E_hi], bisecting
+// intervals until linear interpolation is within the tolerance, as
+// evaluators._linearizer does for a two-point initial grid. Appends the
+// energies (increasing) to energy and their results to results. Host code: it
+// allocates as the grid grows.
+template<class R>
+inline int linearize(const R& r, const Settings& s, double E_lo, double E_hi,
+  double tolerance, double min_rel_threshold, std::vector<double>& energy,
+  std::vector<double>& results)
 {
-  const int ng = s.n_groups(), na = s.n_angle();
+  const int ng = s.n_groups(), na = r.n_angle(s);
+  const bool legendre = r.legendre(s);
   const std::size_t n = static_cast<std::size_t>(ng * na);
   std::vector<double> work(r.workspace_size(s));
   std::vector<int> iwork(r.int_workspace_size() + 1);
@@ -470,7 +592,7 @@ inline int linearize(const ReactionTable& r, const Settings& s, double E_lo,
     out.assign(n, 0.);
     const int status = r.evaluate(E, s, work.data(), iwork.data(), out.data());
     if (status == EVAL_OK)
-      apply_threshold(out.data(), ng, na, s.legendre, min_rel_threshold);
+      apply_threshold(out.data(), ng, na, legendre, min_rel_threshold);
     return status;
   };
 
@@ -511,7 +633,7 @@ inline int linearize(const ReactionTable& r, const Settings& s, double E_lo,
     const std::vector<double>& high = R_stack[R_stack.size() - 2];
     const std::vector<double>& low = R_stack.back();
     if (interpolation_fails(low.data(), high.data(), mid.data(), E_low, E_high,
-          E_mid, ng, na, s.legendre, tolerance)) {
+          E_mid, ng, na, legendre, tolerance)) {
       E_stack.insert(E_stack.end() - 1, E_mid);
       R_stack.insert(R_stack.end() - 1, mid);
     } else {

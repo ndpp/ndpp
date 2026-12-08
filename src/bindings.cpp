@@ -1146,6 +1146,31 @@ private:
   ndpp::Function1D f_ {};
 };
 
+// The core table of a distribution table object
+ndpp::DistributionTable distribution_table(nb::handle h)
+{
+  ndpp::DistributionTable t {};
+  if (nb::isinstance<KalbachMannTable>(h)) {
+    t.kind = ndpp::DistributionTable::KALBACH_MANN;
+    t.kalbach_mann = nb::cast<const KalbachMannTable&>(h).view();
+  } else if (nb::isinstance<CorrelatedTable>(h)) {
+    t.kind = ndpp::DistributionTable::CORRELATED;
+    t.correlated = nb::cast<const CorrelatedTable&>(h).view();
+  } else if (nb::isinstance<UncorrelatedTable>(h)) {
+    t.kind = ndpp::DistributionTable::UNCORRELATED;
+    t.uncorrelated = nb::cast<const UncorrelatedTable&>(h).view();
+  } else if (nb::isinstance<NBodyTable>(h)) {
+    t.kind = ndpp::DistributionTable::N_BODY;
+    t.n_body = nb::cast<const NBodyTable&>(h).view();
+  } else if (nb::isinstance<TwoBodyTARTable>(h)) {
+    t.kind = ndpp::DistributionTable::TWO_BODY;
+    t.two_body = nb::cast<const TwoBodyTARTable&>(h).view();
+  } else {
+    throw std::invalid_argument("unsupported distribution table");
+  }
+  return t;
+}
+
 // A reaction product's data for the C++ driver: the cross section, the
 // yield, and the distributions (the *Table classes) with their
 // applicabilities. The Python objects passed in are kept alive by this one.
@@ -1163,29 +1188,8 @@ public:
     if (n > 1 && nb::len(applicability) != n)
       throw std::invalid_argument("one applicability is needed per "
                                   "distribution");
-    for (std::size_t d = 0; d < n; ++d) {
-      nb::handle h = distributions[d];
-      ndpp::DistributionTable t {};
-      if (nb::isinstance<KalbachMannTable>(h)) {
-        t.kind = ndpp::DistributionTable::KALBACH_MANN;
-        t.kalbach_mann = nb::cast<const KalbachMannTable&>(h).view();
-      } else if (nb::isinstance<CorrelatedTable>(h)) {
-        t.kind = ndpp::DistributionTable::CORRELATED;
-        t.correlated = nb::cast<const CorrelatedTable&>(h).view();
-      } else if (nb::isinstance<UncorrelatedTable>(h)) {
-        t.kind = ndpp::DistributionTable::UNCORRELATED;
-        t.uncorrelated = nb::cast<const UncorrelatedTable&>(h).view();
-      } else if (nb::isinstance<NBodyTable>(h)) {
-        t.kind = ndpp::DistributionTable::N_BODY;
-        t.n_body = nb::cast<const NBodyTable&>(h).view();
-      } else if (nb::isinstance<TwoBodyTARTable>(h)) {
-        t.kind = ndpp::DistributionTable::TWO_BODY;
-        t.two_body = nb::cast<const TwoBodyTARTable&>(h).view();
-      } else {
-        throw std::invalid_argument("unsupported distribution table");
-      }
-      dist_.push_back(t);
-    }
+    for (std::size_t d = 0; d < n; ++d)
+      dist_.push_back(distribution_table(distributions[d]));
     for (std::size_t d = 0; n > 1 && d < n; ++d)
       app_.push_back(nb::cast<const Function1D&>(applicability[d]).view());
 
@@ -1211,6 +1215,69 @@ private:
   std::vector<ndpp::DistributionTable> dist_;
   std::vector<ndpp::Function1D> app_;
   ndpp::ReactionTable r_ {};
+};
+
+// The fission neutron products of a reaction, for the C++ driver. Each
+// product is a tuple (column, yield, distributions, applicability), with
+// the arguments of ReactionTable.
+class ChiTable {
+public:
+  ChiTable(
+    nb::list products, int n_delayed, bool center_of_mass, double q_value)
+    : products_(products)
+  {
+    const std::size_t n = nb::len(products);
+    dist_.resize(n);
+    app_.resize(n);
+    for (std::size_t p = 0; p < n; ++p) {
+      nb::tuple t = nb::cast<nb::tuple>(products[p]);
+      if (nb::len(t) != 4)
+        throw std::invalid_argument("products are (column, yield, "
+                                    "distributions, applicability)");
+      const int column = nb::cast<int>(t[0]);
+      if (column < 1 || column > 1 + n_delayed)
+        throw std::invalid_argument("invalid spectrum column");
+      nb::list dists = nb::cast<nb::list>(t[2]);
+      nb::list apps = nb::cast<nb::list>(t[3]);
+      const std::size_t nd = nb::len(dists);
+      if (nd == 0)
+        throw std::invalid_argument("a product needs a distribution");
+      if (nd > 1 && nb::len(apps) != nd)
+        throw std::invalid_argument("one applicability is needed per "
+                                    "distribution");
+      for (std::size_t d = 0; d < nd; ++d)
+        dist_[p].push_back(distribution_table(dists[d]));
+      for (std::size_t d = 0; nd > 1 && d < nd; ++d)
+        app_[p].push_back(nb::cast<const Function1D&>(apps[d]).view());
+      ndpp::ChiProduct cp {};
+      cp.column = column;
+      cp.yield = nb::cast<const Function1D&>(t[1]).view();
+      cp.n_distribution = static_cast<int>(nd);
+      prod_.push_back(cp);
+    }
+    // Point into the vectors only once they are complete
+    for (std::size_t p = 0; p < n; ++p) {
+      prod_[p].distribution = dist_[p].data();
+      prod_[p].applicability = app_[p].empty() ? nullptr : app_[p].data();
+    }
+    c_.product = prod_.data();
+    c_.n_product = static_cast<int>(n);
+    c_.n_delayed = n_delayed;
+    c_.center_of_mass = center_of_mass;
+    c_.q_value = q_value;
+  }
+
+  ChiTable(const ChiTable&) = delete;
+  ChiTable& operator=(const ChiTable&) = delete;
+
+  const ndpp::ChiTable& view() const { return c_; }
+
+private:
+  nb::list products_;
+  std::vector<std::vector<ndpp::DistributionTable>> dist_;
+  std::vector<std::vector<ndpp::Function1D>> app_;
+  std::vector<ndpp::ChiProduct> prod_;
+  ndpp::ChiTable c_ {};
 };
 
 // Settings of a calculation, from the arrays given by Python
@@ -1254,18 +1321,20 @@ struct DriverUnsupported : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// Results of a reaction at one incoming energy (do_by_rxn)
-OutArray evaluate_reaction(const ReactionTable& r, double Ein,
-  const Array1D& Eouts, bool legendre, int order, const OptArray1D& mus,
-  const OptArray1D& mus_grid, const OptArray2D& wgts, double awr, double kT,
-  double freegas_cutoff, bool freegas_exact, double freegas_tolerance)
+// Results of a reaction (ReactionTable: do_by_rxn) or fission spectra
+// (ChiTable: do_chi) at one incoming energy
+template<class T>
+OutArray evaluate_table(const T& r, double Ein, const Array1D& Eouts,
+  bool legendre, int order, const OptArray1D& mus, const OptArray1D& mus_grid,
+  const OptArray2D& wgts, double awr, double kT, double freegas_cutoff,
+  bool freegas_exact, double freegas_tolerance)
 {
   OwnedSettings os(Eouts, legendre, order, mus, mus_grid, wgts, awr, kT,
     freegas_cutoff, freegas_exact, freegas_tolerance);
   const ndpp::Settings& s = os.s;
   std::vector<double> work(r.view().workspace_size(s));
   std::vector<int> iwork(r.view().int_workspace_size() + 1);
-  auto out = zeros(s.n_groups(), s.n_angle());
+  auto out = zeros(s.n_groups(), r.view().n_angle(s));
   const int status =
     r.view().evaluate(Ein, s, work.data(), iwork.data(), out.data());
   if (status == ndpp::EVAL_NONFINITE)
@@ -1279,16 +1348,17 @@ OutArray evaluate_reaction(const ReactionTable& r, double Ein,
 // evaluators._linearizer of each interval), computed in parallel. Returns
 // the concatenated energies and results (shape (n, groups, angle)), in
 // interval order, as the Python driver gathers them.
-nb::tuple linearize_reaction(const ReactionTable& r, const Array1D& Ein_grid,
-  double tolerance, double min_rel_threshold, int num_threads,
-  const Array1D& Eouts, bool legendre, int order, const OptArray1D& mus,
-  const OptArray1D& mus_grid, const OptArray2D& wgts, double awr, double kT,
-  double freegas_cutoff, bool freegas_exact, double freegas_tolerance)
+template<class T>
+nb::tuple linearize_table(const T& r, const Array1D& Ein_grid, double tolerance,
+  double min_rel_threshold, int num_threads, const Array1D& Eouts,
+  bool legendre, int order, const OptArray1D& mus, const OptArray1D& mus_grid,
+  const OptArray2D& wgts, double awr, double kT, double freegas_cutoff,
+  bool freegas_exact, double freegas_tolerance)
 {
   OwnedSettings os(Eouts, legendre, order, mus, mus_grid, wgts, awr, kT,
     freegas_cutoff, freegas_exact, freegas_tolerance);
   const ndpp::Settings s = os.s;
-  const ndpp::ReactionTable rt = r.view();
+  const auto& rt = r.view();
   const long n_intervals = static_cast<long>(Ein_grid.shape(0)) - 1;
   if (n_intervals < 1)
     throw std::invalid_argument("at least two incoming energies needed");
@@ -1317,7 +1387,7 @@ nb::tuple linearize_reaction(const ReactionTable& r, const Array1D& Ein_grid,
   std::size_t n = 0;
   for (const auto& en : energies)
     n += en.size();
-  const std::size_t ng = s.n_groups(), na = s.n_angle();
+  const std::size_t ng = s.n_groups(), na = rt.n_angle(s);
   auto* E_out = new double[n];
   auto* R_out = new double[n * ng * na];
   std::size_t k = 0;
@@ -1521,13 +1591,25 @@ NB_MODULE(_core, m)
       "xs"_a, "yield_"_a, "distributions"_a, "applicability"_a,
       "center_of_mass"_a, "q_value"_a);
   nb::exception<DriverUnsupported>(m, "DriverUnsupported");
-  m.def("evaluate_reaction", &evaluate_reaction, "reaction"_a, "Ein"_a,
-    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
+  nb::class_<ChiTable>(m, "ChiTable")
+    .def(nb::init<nb::list, int, bool, double>(), "products"_a, "n_delayed"_a,
+      "center_of_mass"_a, "q_value"_a);
+  m.def("evaluate_chi", &evaluate_table<ChiTable>, "chi"_a, "Ein"_a, "Eouts"_a,
+    "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
     "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
     "freegas_tolerance"_a);
-  m.def("linearize_reaction", &linearize_reaction, "reaction"_a, "Ein_grid"_a,
+  m.def("linearize_chi", &linearize_table<ChiTable>, "chi"_a, "Ein_grid"_a,
     "tolerance"_a, "min_rel_threshold"_a, "num_threads"_a, "Eouts"_a,
     "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
+    "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
+    "freegas_tolerance"_a);
+  m.def("evaluate_reaction", &evaluate_table<ReactionTable>, "reaction"_a,
+    "Ein"_a, "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(),
+    "mus_grid"_a.none(), "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
+    "freegas_exact"_a, "freegas_tolerance"_a);
+  m.def("linearize_reaction", &linearize_table<ReactionTable>, "reaction"_a,
+    "Ein_grid"_a, "tolerance"_a, "min_rel_threshold"_a, "num_threads"_a,
+    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
     "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
     "freegas_tolerance"_a);
 

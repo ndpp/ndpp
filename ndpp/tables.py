@@ -383,17 +383,29 @@ def reaction_table(rxn, product, xs, awr):
     yield_ = function1d(product.yield_)
     if yield_ is None:
         return None
+    converted = _product_distributions(product, awr, rxn.q_reaction)
+    if converted is None:
+        return None
+    dists, applicability = converted
+    return _core.ReactionTable(_tabulated1d(xs), yield_, dists, applicability,
+                               bool(rxn.center_of_mass),
+                               float(rxn.q_reaction))
+
+
+def _product_distributions(product, awr, q_value):
+    """Distribution tables and applicabilities of a product, as
+    evaluators.do_by_rxn and do_chi use them, or None."""
     dists = []
     for dist in product.distribution:
         if is_two_body(dist):
-            table = compiled_twobody_table(dist, awr, rxn.q_reaction)
+            table = compiled_twobody_table(dist, awr, q_value)
         else:
             table = compiled_table(dist)
         if table is None:
             return None
         dists.append(table)
-    # As evaluators.do_by_rxn, the applicabilities are used only when there
-    # is more than one; otherwise each distribution has a weight of one
+    # The applicabilities are used only when there is more than one;
+    # otherwise each distribution has a weight of one
     applicability = []
     if len(product.applicability) > 1:
         if len(product.applicability) != len(dists):
@@ -406,6 +418,49 @@ def reaction_table(rxn, product, xs, awr):
     elif len(dists) > 1:
         one = _core.Function1D(np.ones(1), 0., 1.)
         applicability = [one] * len(dists)
-    return _core.ReactionTable(_tabulated1d(xs), yield_, dists, applicability,
-                               bool(rxn.center_of_mass),
-                               float(rxn.q_reaction))
+    return dists, applicability
+
+
+def chi_table(rxn, awr, n_delayed):
+    """Convert the fission neutron products of a reaction to the C++
+    driver.
+
+    Parameters
+    ----------
+    rxn : openmc.data.Reaction
+        Fission reaction
+    awr : float
+        Atomic weight ratio of the target
+    n_delayed : int
+        Number of delayed neutron precursor groups
+
+    Returns
+    -------
+    ndpp._core.ChiTable or None
+        The spectra, or None if any of the data has no C++ representation
+
+    """
+    products = []
+    delay_index = 0
+    for product in rxn.products:
+        # As evaluators.do_chi
+        if product.particle != 'neutron':
+            continue
+        if product.emission_mode in ('prompt', 'total'):
+            column = 1
+        elif product.emission_mode == 'delayed':
+            column = 2 + delay_index
+            delay_index += 1
+        else:
+            continue
+        if column > 1 + n_delayed:
+            return None
+        yield_ = function1d(product.yield_)
+        if yield_ is None:
+            return None
+        converted = _product_distributions(product, awr, rxn.q_reaction)
+        if converted is None:
+            return None
+        products.append((column, yield_) + converted)
+    return _core.ChiTable(products, int(n_delayed), bool(rxn.center_of_mass),
+                          float(rxn.q_reaction))

@@ -38,7 +38,7 @@ from .twobody_fgk import set_freegas_method
 from .sparsescatter import *
 from . import _core
 from . import evaluators as _evaluators
-from .tables import reaction_table
+from .tables import reaction_table, chi_table
 from .twobody_fgk import freegas_uses_cxs
 from .integrators import _FREEGAS_TOLERANCE
 
@@ -784,7 +784,7 @@ class Ndpp(object):
         self.elastic[strT] = results
         self.elastic[strT] = SparseScatters(self.elastic[strT])
 
-    def _linearize(self, inputs, func_args):
+    def _linearize(self, inputs, func_args, chi=False):
         """Tabulate a reaction product on adaptive incoming energy grids.
 
         The C++ driver (:func:`ndpp._core.linearize_reaction`) is used when
@@ -801,7 +801,10 @@ class Ndpp(object):
             Arguments of :func:`linearizer_wrapper` for each interval of the
             initial grid
         func_args : tuple
-            Arguments of :func:`do_by_rxn` after the incoming energy
+            Arguments of :func:`do_by_rxn` (or of :func:`do_chi`) after the
+            incoming energy
+        chi : bool, optional
+            Whether the results are fission spectra (:func:`do_chi`)
 
         Returns
         -------
@@ -811,25 +814,39 @@ class Ndpp(object):
             Results at those energies
 
         """
-        awr, rxn, product, _, kT, mu_bins, xs_func, freegas_cutoff, \
-            mus_grid, wgts = func_args
+        adaptive = _evaluators._linearizer is _evaluators.ADAPTIVE_LINEARIZER
         table = None
-        if _evaluators._linearizer is _evaluators.ADAPTIVE_LINEARIZER:
-            table = reaction_table(rxn, product, xs_func, awr)
+        if chi:
+            awr, rxn, _, kT, _, n_delayed = func_args
+            if adaptive:
+                table = chi_table(rxn, awr, n_delayed)
+            # do_chi integrates over all cosines, with the free-gas cutoff
+            # (not scaled by kT) passed as is
+            fmt, order, mus_grid, wgts = 'histogram', 0, None, None
+            mu_bins = np.array([-1., 1.])
+            freegas_cutoff = self.freegas_cutoff
+            run = _core.linearize_chi
+        else:
+            awr, rxn, product, _, kT, mu_bins, xs_func, freegas_cutoff, \
+                mus_grid, wgts = func_args
+            if adaptive:
+                table = reaction_table(rxn, product, xs_func, awr)
+            fmt = self.scatter_format
+            order = self.order if fmt == 'legendre' else 0
+            run = _core.linearize_reaction
         if table is not None:
             # The initial grid is the union of the intervals' end points
             Ein_grid = np.array([inp[0][0] for inp in inputs] +
                                 [inputs[-1][0][-1]], dtype=np.float64)
-            legendre = self.scatter_format == 'legendre'
             try:
-                energy, data = _core.linearize_reaction(
+                energy, data = run(
                     table, Ein_grid, self.tolerance,
                     self.minimum_relative_threshold,
                     max(self.num_threads, 1),
                     np.ascontiguousarray(self.group_edges, dtype=np.float64),
-                    legendre, self.order if legendre else 0, mu_bins,
-                    mus_grid, wgts, awr, kT, freegas_cutoff,
-                    freegas_uses_cxs(), _FREEGAS_TOLERANCE)
+                    fmt == 'legendre', order, mu_bins, mus_grid, wgts, awr,
+                    kT, freegas_cutoff, freegas_uses_cxs(),
+                    _FREEGAS_TOLERANCE)
             except (_core.DriverUnsupported, ValueError):
                 # The Python driver handles it (and reports any error)
                 pass
@@ -837,8 +854,7 @@ class Ndpp(object):
                 results = np.empty(len(energy), dtype=object)
                 for k in range(len(energy)):
                     results[k] = SparseScatter(
-                        data[k], self.minimum_relative_threshold,
-                        self.scatter_format)
+                        data[k], self.minimum_relative_threshold, fmt)
                 return [energy], [results]
 
         grid = [None] * len(inputs)
@@ -1347,22 +1363,9 @@ class Ndpp(object):
             inputs = [(Ein_grid[e: e + 2],) + linearize_args
                       for e in range(len(Ein_grid) - 1)]
 
-            # Run in serial or parallel mode
-            grid = [None] * len(inputs)
-            results = [None] * len(inputs)
-            if self.num_threads < 1:
-                for e, in_data in enumerate(inputs):
-                    grid[e], results[e] = linearizer_wrapper(in_data)
-            else:
-                p = _pool(self.num_threads)
-                output = p.map(linearizer_wrapper, inputs)
-                p.close()
-                # output contains a 2-tuple for every parallelized bin;
-                # the 1st entry in the tuple is the energy grid, and the 2nd
-                # is the results array. We need to separate and combine these
-                for e in range(len(inputs)):
-                    grid[e] = output[e][0]
-                    results[e] = output[e][1]
+            # Run in C++ where the data allows, else in serial or parallel
+            # Python mode
+            grid, results = self._linearize(inputs, func_args, chi=True)
 
             # Now lets combine our grids together
             rxn_grids[r] = np.concatenate(grid)
