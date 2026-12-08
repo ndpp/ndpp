@@ -122,3 +122,69 @@ def test_kalbach_mann_table_matches_python():
         np.testing.assert_array_equal(
             table.integrate_cm_histogram(Ein, Eouts, awr, mus),
             ref.integrate_cm_histogram(Ein, Eouts, awr, mus))
+
+
+def _random_correlated(rng, kind):
+    """Correlated data with three incoming energies and cosine tables that
+    are all tabular, all uniform, or all discrete."""
+    energy = np.array([1e6, 5e6, 2e7])
+    energy_out, mu = [], []
+    for e in energy:
+        n = int(rng.integers(3, 9))
+        x = np.sort(rng.uniform(0., e / 2, n))
+        x[0] = 0.
+        p = rng.uniform(0.1, 1., n)
+        energy_out.append(openmc.stats.Tabular(x, p, 'linear-linear'))
+        tables = []
+        for _ in range(n):
+            if kind == 'discrete':
+                m = int(rng.integers(1, 5))
+                xs = np.sort(rng.choice(np.linspace(-1., 1., 9), m,
+                                        replace=False))
+                tables.append(openmc.stats.Discrete(xs, rng.uniform(0.1, 1.,
+                                                                     m)))
+            elif kind == 'uniform':
+                tables.append(openmc.stats.Uniform(-1., 1.))
+            else:
+                m = int(rng.integers(2, 12))
+                xs = np.sort(rng.uniform(-1., 1., m))
+                xs[0], xs[-1] = -1., 1.
+                tables.append(openmc.stats.Tabular(
+                    xs, rng.uniform(0.1, 1., m), 'histogram'))
+        mu.append(tables)
+    breakpoints, interpolation = [3], [2]
+    return openmc.data.CorrelatedAngleEnergy(breakpoints, interpolation,
+                                             energy, energy_out, mu)
+
+
+@pytest.mark.parametrize('kind', ['tabular', 'uniform', 'discrete'])
+def test_correlated_table_matches_python(kind):
+    """The C++ correlated table gives the integrals of the Python
+    interpolation followed by the single-energy C++ integration."""
+    from ndpp.integrators import _preprocess_corr
+    from ndpp.tables import compiled_table
+
+    rng = np.random.default_rng(11)
+    Eouts = np.array([1e-5, 1e4, 1e5, 5e5, 1e6, 3e6, 2e7])
+    mus = np.linspace(-1., 1., 5)
+    mus_grid = np.linspace(-1., 1., 33)
+    wgts = np.ones((4, 33)) / 33.
+    for trial in range(5):
+        dist = _random_correlated(rng, kind)
+        table = compiled_table(dist)
+        assert table is not None
+        for Ein in np.concatenate((dist.energy, rng.uniform(1e6, 2e7, 6))):
+            ref = _preprocess_corr(dist, Ein)
+            np.testing.assert_array_equal(
+                table.integrate_lab_histogram(Ein, Eouts, mus),
+                ref.integrate_lab_histogram(Eouts, mus))
+            np.testing.assert_array_equal(
+                table.integrate_lab_legendre(Ein, Eouts, 3, mus_grid, wgts),
+                ref.integrate_lab_legendre(Eouts, 3, mus_grid, wgts))
+            if kind != 'discrete':
+                np.testing.assert_array_equal(
+                    table.integrate_cm_legendre(Ein, Eouts, 15.9, 3),
+                    ref.integrate_cm_legendre(Ein, Eouts, 15.9, 3))
+                np.testing.assert_array_equal(
+                    table.integrate_cm_histogram(Ein, Eouts, 15.9, mus),
+                    ref.integrate_cm_histogram(Ein, Eouts, 15.9, mus))

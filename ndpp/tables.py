@@ -107,6 +107,62 @@ def kalbach_mann_table(dist):
         tabulated1d_set(dist.precompound))
 
 
+def _as_mu_table(mu):
+    """Cosine table of correlated data as tabular or discrete, or None."""
+    if type(mu) is openmc.stats.Tabular:
+        return mu
+    if type(mu) is openmc.stats.Uniform:
+        # As interpolators._uniform_to_tabular
+        prob = 1. / (mu.b - mu.a)
+        return openmc.stats.Tabular(np.array([mu.a, mu.b]),
+                                    np.array([prob, prob]), 'histogram')
+    if type(mu) is openmc.stats.Discrete:
+        return mu
+    return None
+
+
+def correlated_table(dist):
+    """Convert correlated angle-energy data to the C++ core.
+
+    Parameters
+    ----------
+    dist : openmc.data.CorrelatedAngleEnergy
+        Distribution to convert
+
+    Returns
+    -------
+    ndpp._core.CorrelatedTable or None
+        The distribution, or None if it has an outgoing energy distribution
+        that is not tabular, or cosine distributions other than all
+        tabular or uniform, or all discrete
+
+    """
+    if not all(type(d) is openmc.stats.Tabular for d in dist.energy_out):
+        return None
+    mus = [_as_mu_table(mu) for mu_Ein in dist.mu for mu in mu_Ein]
+    if any(mu is None for mu in mus):
+        return None
+    discrete = [type(mu) is openmc.stats.Discrete for mu in mus]
+    if any(discrete) and not all(discrete):
+        return None
+    if any(len(mu_Ein) != len(e.x)
+           for mu_Ein, e in zip(dist.mu, dist.energy_out)):
+        return None
+
+    mu_offset = np.zeros(len(dist.mu) + 1, dtype=np.uint64)
+    mu_offset[1:] = np.cumsum([len(mu_Ein) for mu_Ein in dist.mu])
+    if all(discrete):
+        # Discrete tables are stored as tabular ones whose law is not used
+        mus = [openmc.stats.Tabular(mu.x, mu.p, 'linear-linear',
+                                    ignore_negative=True) for mu in mus]
+        mu_type = _core.ADIST_DISCRETE
+    else:
+        mu_type = _core.ADIST_TABULAR
+    return _core.CorrelatedTable(
+        np.asarray(dist.energy, dtype=np.float64),
+        tabular_set(dist.energy_out), mu_offset, tabular_set(mus), mu_type)
+
+
 def compiled_table(dist):
     """C++ table of a distribution, converted on first use.
 
@@ -117,7 +173,7 @@ def compiled_table(dist):
 
     Returns
     -------
-    ndpp._core.KalbachMannTable or None
+    ndpp._core.KalbachMannTable or ndpp._core.CorrelatedTable or None
         The table, or None if the distribution has no C++ table
 
     """
@@ -128,6 +184,8 @@ def compiled_table(dist):
 
     if isinstance(dist, openmc.data.KalbachMann):
         table = kalbach_mann_table(dist)
+    elif isinstance(dist, openmc.data.CorrelatedAngleEnergy):
+        table = correlated_table(dist)
     else:
         table = None
 

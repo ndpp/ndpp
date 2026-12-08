@@ -164,4 +164,129 @@ struct KalbachMannTable {
   }
 };
 
+//==============================================================================
+// Correlated angle-energy
+//==============================================================================
+
+// Correlated tabular data (ENDF law 61) at every tabulated incoming energy:
+// an outgoing energy density per incoming energy, and a cosine distribution
+// per tabulated outgoing energy of each. The cosine distributions of
+// incoming energy i are tables mu_offset[i] .. mu_offset[i + 1] - 1 of mu;
+// all are tabular (uniform ones given as two-point histograms) or all are
+// discrete, as mu_type says.
+struct CorrelatedTable {
+  const double* energy;
+  std::size_t n_energy;
+  TabularSet edist;
+  const std::size_t* mu_offset; // n_energy + 1 entries
+  TabularSet mu;
+  int mu_type;               // ADIST_TABULAR or ADIST_DISCRETE
+  std::size_t max_mu_points; // largest number of points of a mu table
+
+  // Most outgoing energies of an interpolated outgoing energy density
+  NDPP_HD std::size_t max_eout() const
+  {
+    return max_pair_size(edist.offset, n_energy);
+  }
+
+  // Most points of an interpolated cosine distribution: interpolated in
+  // outgoing energy in both incoming energy tables, then between them
+  NDPP_HD std::size_t max_adist_points() const { return 4 * max_mu_points; }
+
+  // Numbers of doubles and ints of workspace that at() needs
+  NDPP_HD std::size_t workspace_size() const
+  {
+    const std::size_t ne = max_eout(), na = max_adist_points();
+    return 2 * ne + 4 * (na / 2) + (ne > na ? ne : na) + 2 * ne * na;
+  }
+  NDPP_HD std::size_t int_workspace_size() const { return 3 * max_eout(); }
+
+  // The distribution at incoming energy Ein (interpolate_corr). Its arrays
+  // point into work and iwork, which need workspace_size() doubles and
+  // int_workspace_size() ints and must outlive the returned view.
+  NDPP_HD Correlated at(double Ein, double* work, int* iwork) const
+  {
+    const std::size_t ne = max_eout(), na = max_adist_points();
+    double* ex = work;
+    double* ep = ex + ne;
+    double* lo_x = ep + ne;
+    double* lo_p = lo_x + na / 2;
+    double* hi_x = lo_p + na / 2;
+    double* hi_p = hi_x + na / 2;
+    double* scratch = hi_p + na / 2;
+    double* ax = scratch + (ne > na ? ne : na);
+    double* ap = ax + ne * na;
+    int* types = iwork;
+    int* interps = types + ne;
+    int* dims = interps + ne;
+
+    // Outgoing energy density
+    const std::size_t i = energy_interval(energy, n_energy, Ein);
+    const double f = interpolation_factor(Ein, energy[i], energy[i + 1]);
+    const Tabular e_lo = edist[i], e_hi = edist[i + 1];
+    const std::size_t n_e =
+      interpolate_tabular_unit_base(e_lo, e_hi, f, ex, ep, scratch);
+
+    // Outgoing energy domains of the two tables and of the interpolation
+    const double dE_lo = e_lo.x[e_lo.n - 1] - e_lo.x[0];
+    const double dE_hi = e_hi.x[e_hi.n - 1] - e_hi.x[0];
+    const double dE = ex[n_e - 1] - ex[0];
+
+    for (std::size_t k = 0; k < n_e; ++k) {
+      // The same unit-base position in the lower and upper tables
+      const double u = (ex[k] - ex[0]) / dE;
+      const double E_lo = u * dE_lo + e_lo.x[0];
+      const double E_hi = u * dE_hi + e_hi.x[0];
+      const std::size_t j_lo = energy_interval(e_lo.x, e_lo.n, E_lo);
+      const std::size_t j_hi = energy_interval(e_hi.x, e_hi.n, E_hi);
+      const std::size_t m_lo = mu_offset[i] + j_lo;
+      const std::size_t m_hi = mu_offset[i + 1] + j_hi;
+
+      // Cosine distribution there in each table, then between the tables
+      double* x = ax + k * na;
+      double* p = ap + k * na;
+      std::size_t n;
+      if (mu_type == ADIST_DISCRETE) {
+        const Tabular a = mu[m_lo], b = mu[m_lo + 1];
+        const std::size_t n_lo = interpolate_discrete(a.x, a.p, a.n, b.x, b.p,
+          b.n, interpolation_factor(E_lo, e_lo.x[j_lo], e_lo.x[j_lo + 1]), lo_x,
+          lo_p);
+        const Tabular c = mu[m_hi], d = mu[m_hi + 1];
+        const std::size_t n_hi = interpolate_discrete(c.x, c.p, c.n, d.x, d.p,
+          d.n, interpolation_factor(E_hi, e_hi.x[j_hi], e_hi.x[j_hi + 1]), hi_x,
+          hi_p);
+        n = interpolate_discrete(lo_x, lo_p, n_lo, hi_x, hi_p, n_hi, f, x, p);
+        interps[k] = LINLIN;
+      } else {
+        const Tabular a = mu[m_lo];
+        const std::size_t n_lo = interpolate_tabular_unit_base(a, mu[m_lo + 1],
+          interpolation_factor(E_lo, e_lo.x[j_lo], e_lo.x[j_lo + 1]), lo_x,
+          lo_p, scratch);
+        const Tabular c = mu[m_hi];
+        const std::size_t n_hi = interpolate_tabular_unit_base(c, mu[m_hi + 1],
+          interpolation_factor(E_hi, e_hi.x[j_hi], e_hi.x[j_hi + 1]), hi_x,
+          hi_p, scratch);
+        n = interpolate_tabular_unit_base({lo_x, lo_p, n_lo, a.interpolation},
+          {hi_x, hi_p, n_hi, c.interpolation}, f, x, p, scratch);
+        interps[k] = a.interpolation;
+      }
+      types[k] = mu_type;
+      dims[k] = static_cast<int>(n);
+    }
+
+    Correlated d;
+    d.edist = {ex, ep, n_e, e_lo.interpolation};
+    d.n_adists = n_e;
+    d.max_points = na;
+    d.adists_x = ax;
+    d.adists_p = ap;
+    d.adists_type = types;
+    d.adists_interp = interps;
+    d.adists_dim = dims;
+    d.Eout_min = ex[0];
+    d.Eout_max = ex[n_e - 1];
+    return d;
+  }
+};
+
 } // namespace ndpp

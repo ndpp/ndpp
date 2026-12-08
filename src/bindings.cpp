@@ -775,6 +775,111 @@ private:
   ndpp::KalbachMannTable d_ {};
 };
 
+// Correlated angle-energy data at every tabulated incoming energy
+class CorrelatedTable {
+public:
+  CorrelatedTable(const Array1D& energy, const OwnedTabularSet& edist,
+    const SizeArray1D& mu_offset, const OwnedTabularSet& mu, int mu_type)
+    : energy_(to_vector(energy)), edist_(edist),
+      mu_offset_(to_size_vector(mu_offset)), mu_(mu)
+  {
+    const std::size_t n = energy_.size();
+    if (n < 2 || edist_.size() != n || mu_offset_.size() != n + 1)
+      throw std::invalid_argument("correlated data needs at least two "
+                                  "incoming energies and an outgoing energy "
+                                  "table and cosine tables for each");
+    check_offsets(mu_offset_, n, mu_.size(), "cosine tables");
+    for (std::size_t i = 0; i < n; ++i) {
+      if (mu_offset_[i + 1] - mu_offset_[i] !=
+          edist_.offset[i + 1] - edist_.offset[i])
+        throw std::invalid_argument("one cosine distribution is needed per "
+                                    "tabulated outgoing energy");
+    }
+    if (mu_type != ndpp::ADIST_TABULAR && mu_type != ndpp::ADIST_DISCRETE)
+      throw std::invalid_argument("cosine tables must be tabular or discrete");
+    std::size_t max_mu = 0;
+    for (std::size_t k = 0; k < mu_.size(); ++k)
+      max_mu = std::max(max_mu, mu_.offset[k + 1] - mu_.offset[k]);
+
+    d_.energy = energy_.data();
+    d_.n_energy = n;
+    d_.edist = edist_.view();
+    d_.mu_offset = mu_offset_.data();
+    d_.mu = mu_.view();
+    d_.mu_type = mu_type;
+    d_.max_mu_points = max_mu;
+  }
+
+  CorrelatedTable(const CorrelatedTable&) = delete;
+
+  // Whether the cosine distributions are discrete
+  bool discrete() const { return d_.mu_type == ndpp::ADIST_DISCRETE; }
+
+  CorrelatedTable& operator=(const CorrelatedTable&) = delete;
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, double awr, int order) const
+  {
+    Work w(d_);
+    return cm_legendre(w.at(d_, Ein), Ein, Eouts, awr, order);
+  }
+
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
+  {
+    Work w(d_);
+    return cm_histogram(w.at(d_, Ein), Ein, Eouts, awr, mus);
+  }
+
+  OutArray integrate_lab_legendre(double Ein, const Array1D& Eouts, int order,
+    const Array1D& mus_grid, const Array2D& wgts) const
+  {
+    Work w(d_);
+    const ndpp::Correlated d = w.at(d_, Ein);
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    std::vector<double> moments(d.n_adists * (order + 1));
+    d.adist_moments(ptr_or_null(mus_grid), static_cast<int>(mus_grid.shape(0)),
+      ptr_or_null(wgts), order + 1, moments.data());
+    d.integrate_pieces(Eouts.data(), n, moments.data(), order + 1, out.data());
+    return out;
+  }
+
+  OutArray integrate_lab_histogram(
+    double Ein, const Array1D& Eouts, const Array1D& mus) const
+  {
+    Work w(d_);
+    const ndpp::Correlated d = w.at(d_, Ein);
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> bins(d.n_adists * (n_mus - 1));
+    d.adist_bins(ptr_or_null(mus), n_mus, bins.data());
+    d.integrate_pieces(Eouts.data(), n, bins.data(), n_mus - 1, out.data());
+    return out;
+  }
+
+private:
+  // Workspace of one interpolation
+  struct Work {
+    std::vector<double> work;
+    std::vector<int> iwork;
+    explicit Work(const ndpp::CorrelatedTable& d)
+      : work(d.workspace_size()), iwork(d.int_workspace_size())
+    {}
+    ndpp::Correlated at(const ndpp::CorrelatedTable& d, double Ein)
+    {
+      return d.at(Ein, work.data(), iwork.data());
+    }
+  };
+
+  std::vector<double> energy_;
+  OwnedTabularSet edist_;
+  std::vector<std::size_t> mu_offset_;
+  OwnedTabularSet mu_;
+  ndpp::CorrelatedTable d_ {};
+};
+
 } // namespace
 
 //==============================================================================
@@ -915,4 +1020,18 @@ NB_MODULE(_core, m)
     .def("integrate_cm_histogram", &KalbachMannTable::integrate_cm_histogram,
       "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
     .def("edist_at", &KalbachMannTable::edist_at, "Ein"_a);
+
+  nb::class_<CorrelatedTable>(m, "CorrelatedTable")
+    .def(nb::init<const Array1D&, const OwnedTabularSet&, const SizeArray1D&,
+           const OwnedTabularSet&, int>(),
+      "energy"_a, "edist"_a, "mu_offset"_a, "mu"_a, "mu_type"_a)
+    .def("integrate_cm_legendre", &CorrelatedTable::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &CorrelatedTable::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
+    .def("integrate_lab_legendre", &CorrelatedTable::integrate_lab_legendre,
+      "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+    .def("integrate_lab_histogram", &CorrelatedTable::integrate_lab_histogram,
+      "Ein"_a, "Eouts"_a, "mus"_a)
+    .def_prop_ro("discrete", &CorrelatedTable::discrete);
 }

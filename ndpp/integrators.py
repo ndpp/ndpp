@@ -418,12 +418,23 @@ def integrate_generic(this, Ein, Eouts, awr, order, mus, mus_grid, wgts, cm):
     """
 
     # Distributions with a C++ table are interpolated and integrated there
-    # (Kalbach-Mann data, which is always in the center-of-mass frame)
-    table = compiled_table(this) if cm else None
+    table = compiled_table(this)
+    if isinstance(this, KalbachMann) and not cm:
+        # Kalbach-Mann data is always in the center-of-mass frame
+        table = None
+    if isinstance(this, CorrelatedAngleEnergy) and cm and table is not None \
+            and table.discrete:
+        # Discrete cosines are only handled in the lab frame (raised below)
+        table = None
     if table is not None:
+        if cm:
+            if order is not None:
+                return table.integrate_cm_legendre(Ein, Eouts, awr, order)
+            return table.integrate_cm_histogram(Ein, Eouts, awr, mus)
         if order is not None:
-            return table.integrate_cm_legendre(Ein, Eouts, awr, order)
-        return table.integrate_cm_histogram(Ein, Eouts, awr, mus)
+            return table.integrate_lab_legendre(Ein, Eouts, order, mus_grid,
+                                                wgts)
+        return table.integrate_lab_histogram(Ein, Eouts, mus)
 
     # Pre-process to obtain our energy and angle distributions
     if isinstance(this, UncorrelatedAngleEnergy):

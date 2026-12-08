@@ -261,4 +261,45 @@ NDPP_HD inline std::size_t interpolate_tabulated1d_unit_base(
   return n;
 }
 
+// Interpolation of two discrete distributions with factor f
+// (interpolators._interpolate_Discrete): the probability-weighted mixture of
+// both tables' points, with f limited to [0, 1], coincident points merged,
+// and the probabilities renormalized. x and p need room for lo_n + hi_n
+// points; returns the number of points.
+NDPP_HD inline std::size_t interpolate_discrete(const double* lo_x,
+  const double* lo_p, std::size_t lo_n, const double* hi_x, const double* hi_p,
+  std::size_t hi_n, double f, double* x, double* p)
+{
+  f = dmin(dmax(f, 0.), 1.);
+
+  // Sorted, unique points of both tables (numpy.unique)
+  std::size_t n = 0;
+  for (std::size_t k = 0; k < lo_n + hi_n; ++k) {
+    const double v = k < lo_n ? lo_x[k] : hi_x[k - lo_n];
+    std::size_t i = bisect(x, v, 0, n);
+    if (i > 0 && x[i - 1] == v)
+      continue;
+    for (std::size_t m = n; m > i; --m)
+      x[m] = x[m - 1];
+    x[i] = v;
+    ++n;
+  }
+
+  // Accumulate the weighted probabilities in input order (numpy.bincount)
+  for (std::size_t i = 0; i < n; ++i)
+    p[i] = 0.;
+  for (std::size_t k = 0; k < lo_n + hi_n; ++k) {
+    const double v = k < lo_n ? lo_x[k] : hi_x[k - lo_n];
+    const double w = k < lo_n ? (1. - f) * lo_p[k] : f * hi_p[k - lo_n];
+    p[bisect(x, v, 0, n) - 1] += w;
+  }
+
+  const double total = pairwise_sum(p, n);
+  if (total > 0.) {
+    for (std::size_t i = 0; i < n; ++i)
+      p[i] = p[i] / total;
+  }
+  return n;
+}
+
 } // namespace ndpp
