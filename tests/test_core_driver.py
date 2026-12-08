@@ -123,7 +123,23 @@ def _process(lib, fmt, order, cpp, monkeypatch, path):
                   library=lib)
     n.process()
     save_results(n, path)
+    _save_ranges(n, path)
     monkeypatch.undo()
+
+
+def _save_ranges(n, path):
+    """Add the stored group ranges of each sparse result, which the HDF5
+    library output keeps, to a file of save_results."""
+    import h5py
+    sections = [(f'elastic/{T}', n.elastic[T]) for T in n.elastic]
+    sections += [(f'chi/{T}', n.chi[T]) for T in n.chi]
+    if n.inelastic is not None:
+        sections += [('inelastic', n.inelastic),
+                     ('nu_inelastic', n.nu_inelastic)]
+    with h5py.File(path, 'a') as f:
+        for name, results in sections:
+            f[f'{name}/range'] = np.array([(m.gout_min, m.gout_max)
+                                           for m in results])
 
 
 @pytest.mark.slow
@@ -145,9 +161,9 @@ def test_adaptive_runs_match_python_driver(case, monkeypatch, tmp_path):
                                               err_msg=name)
 
 
-#===============================================================================
+#==============================================================================
 # Thermal scattering
-#===============================================================================
+#==============================================================================
 
 STR_T = '294K'
 
@@ -296,9 +312,9 @@ def test_thermal_runs_match_python_driver(case, fmt, order, monkeypatch,
                                               err_msg=name)
 
 
-#===============================================================================
+#==============================================================================
 # Analytic outgoing energy laws and fission reactions
-#===============================================================================
+#==============================================================================
 
 def _analytic_laws():
     T1 = openmc.data.Tabulated1D
@@ -364,6 +380,42 @@ def test_watt_chi_matches_do_chi():
             _FREEGAS_TOLERANCE)
         np.testing.assert_allclose(got, ref, rtol=1e-13,
                                    atol=1e-15 * np.abs(ref).max())
+
+
+def _partial_fission_library():
+    """As in U-234: the total fission reaction (MT 18) has no neutron
+    products, while a partial reaction carries the delayed groups."""
+    import copy
+    lib = _tabular_fission(CASES['mixed']())
+    total = lib.reactions[18]
+    partial = copy.deepcopy(total)
+    partial.mt = 19
+    lib.reactions[19] = partial
+    total.products = [p for p in total.products if p.particle != 'neutron']
+    return lib
+
+
+@pytest.mark.slow
+def test_partial_fission_matches_python_driver(monkeypatch, tmp_path):
+    """Fission spectra combined over several reactions, in C++ and in
+    Python."""
+    import h5py
+    lib = _partial_fission_library()
+    for cpp in (True, False):
+        groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
+        if not cpp:
+            monkeypatch.setattr(ndpp.ndpp, 'chi_table', lambda *a: None)
+        n = ndpp.Ndpp(lib.name, None, True, groups, 'legendre', 1,
+                      library=lib, num_threads=2)
+        n._compute_chi(0.0253, '294K')
+        monkeypatch.undo()
+        if cpp:
+            ref = n
+    for a, b in zip(ref.chi['294K'].scatters, n.chi['294K'].scatters):
+        assert (a.gout_min, a.gout_max) == (b.gout_min, b.gout_max)
+        np.testing.assert_array_equal(a.toarray(), b.toarray())
+    np.testing.assert_array_equal(ref.chi_energy['294K'],
+                                  n.chi_energy['294K'])
 
 
 @pytest.mark.slow

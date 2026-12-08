@@ -22,6 +22,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/vector.h>
 
+#include "combine.hpp"
 #include "distributions.hpp"
 #include "energyangle.hpp"
 #include "freegas.hpp"
@@ -1652,6 +1653,178 @@ OutArray integrate_tables(nb::handle distribution, const Array1D& energies,
     owner);
 }
 
+//==============================================================================
+// Whole sections
+//==============================================================================
+
+// Settings of a calculation that own copies of their arrays, so that they
+// can be kept as a Python object (ndpp._core.Settings)
+class SectionSettings {
+public:
+  SectionSettings(const Array1D& Eouts, bool legendre, int order,
+    const OptArray1D& mus, const OptArray1D& mus_grid, const OptArray2D& wgts,
+    double awr, double kT, double freegas_cutoff, bool freegas_exact,
+    double freegas_tolerance)
+    : eouts_(to_vector(Eouts))
+  {
+    // Validate as OwnedSettings does, then point at the copies
+    OwnedSettings os(Eouts, legendre, order, mus, mus_grid, wgts, awr, kT,
+      freegas_cutoff, freegas_exact, freegas_tolerance);
+    s_ = os.s;
+    if (mus)
+      mus_ = to_vector(*mus);
+    if (mus_grid)
+      grid_ = to_vector(*mus_grid);
+    if (wgts)
+      wgts_.assign(
+        wgts->data(), wgts->data() + wgts->shape(0) * wgts->shape(1));
+    s_.Eouts = eouts_.data();
+    s_.mus = mus_.empty() ? nullptr : mus_.data();
+    s_.mus_grid = grid_.empty() ? nullptr : grid_.data();
+    s_.wgts = wgts_.empty() ? nullptr : wgts_.data();
+  }
+
+  SectionSettings(const SectionSettings&) = delete;
+  SectionSettings& operator=(const SectionSettings&) = delete;
+
+  // A copy with other outgoing group boundaries (elastic scattering starts
+  // its lowest group at zero)
+  const ndpp::Settings& view() const { return s_; }
+
+private:
+  std::vector<double> eouts_, mus_, grid_, wgts_;
+  ndpp::Settings s_ {};
+};
+
+// The results of a section as (energy, data, g_min, g_max), with data
+// indexed by [energy, group, order or bin]
+nb::tuple to_python(ndpp::Tabulated& t, std::size_t ng, std::size_t na)
+{
+  const std::size_t n = t.energy.size();
+  auto* E = new double[n];
+  auto* D = new double[n * ng * na];
+  auto* lo = new std::int64_t[n];
+  auto* hi = new std::int64_t[n];
+  std::copy(t.energy.begin(), t.energy.end(), E);
+  std::copy(t.data.begin(), t.data.end(), D);
+  for (std::size_t e = 0; e < n; ++e) {
+    lo[e] = t.range[e].gmin;
+    hi[e] = t.range[e].gmax;
+  }
+  nb::capsule oe(E, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  nb::capsule od(D, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  nb::capsule ol(
+    lo, [](void* p) noexcept { delete[] static_cast<std::int64_t*>(p); });
+  nb::capsule oh(
+    hi, [](void* p) noexcept { delete[] static_cast<std::int64_t*>(p); });
+  using IntOut = nb::ndarray<nb::numpy, std::int64_t>;
+  return nb::make_tuple(OutArray(E, {n}, oe), OutArray(D, {n, ng, na}, od),
+    IntOut(lo, {n}, ol), IntOut(hi, {n}, oh));
+}
+
+void check_status(int status)
+{
+  if (status == ndpp::EVAL_NONFINITE)
+    throw std::domain_error("non-finite integrated distribution");
+  if (status != ndpp::EVAL_OK)
+    throw DriverUnsupported("the section needs the Python driver");
+}
+
+// A section of one reaction normalized at each incoming energy: elastic
+// scattering (with a top point) or thermal scattering (without)
+template<class T>
+nb::tuple process_normalized(const T& table, const Array1D& Ein_grid,
+  double tolerance, double min_rel_threshold, int num_threads,
+  const SectionSettings& settings, bool top_point)
+{
+  const ndpp::Settings s = settings.view();
+  const auto& t = table.view();
+  if (Ein_grid.shape(0) < 2)
+    throw std::invalid_argument("at least two incoming energies needed");
+  ndpp::Tabulated out;
+  int status;
+  {
+    nb::gil_scoped_release release;
+    status = ndpp::process_normalized(t, s, Ein_grid.data(), Ein_grid.shape(0),
+      tolerance, min_rel_threshold, num_threads, top_point, out);
+  }
+  check_status(status);
+  return to_python(out, s.n_groups(), t.n_angle(s));
+}
+
+// The inelastic section (see ndpp::process_inelastic): job j evaluates
+// reaction job_reaction[j] for incoming group job_group[j] from the initial
+// grid grid[offset[j]:offset[j + 1]]. Returns the nu-weighted and the plain
+// results.
+nb::tuple process_inelastic(nb::list reactions, const IntArray1D& job_group,
+  const IntArray1D& job_reaction, const IntArray1D& offset, const Array1D& grid,
+  double tolerance, double min_rel_threshold, int num_threads,
+  const SectionSettings& settings)
+{
+  std::vector<ndpp::ReactionTable> rx;
+  for (std::size_t r = 0; r < nb::len(reactions); ++r)
+    rx.push_back(nb::cast<const ReactionTable&>(reactions[r]).view());
+  const std::size_t n_jobs = job_group.shape(0);
+  if (job_reaction.shape(0) != n_jobs || offset.shape(0) != n_jobs + 1 ||
+      static_cast<std::size_t>(offset.data()[n_jobs]) != grid.shape(0))
+    throw std::invalid_argument("inconsistent inelastic jobs");
+  std::vector<int> jg(job_group.data(), job_group.data() + n_jobs);
+  std::vector<int> jr(job_reaction.data(), job_reaction.data() + n_jobs);
+  std::vector<std::size_t> off(offset.data(), offset.data() + n_jobs + 1);
+  const ndpp::Settings s = settings.view();
+  for (std::size_t j = 0; j < n_jobs; ++j) {
+    if (jr[j] < 0 || jr[j] >= static_cast<int>(rx.size()) || jg[j] < 0 ||
+        jg[j] >= s.n_groups())
+      throw std::invalid_argument("invalid inelastic job");
+  }
+
+  ndpp::InelasticJobs jobs {rx.data(), static_cast<int>(rx.size()), jg.data(),
+    jr.data(), off.data(), grid.data(), static_cast<int>(n_jobs)};
+  ndpp::Tabulated nu, plain;
+  int status;
+  {
+    nb::gil_scoped_release release;
+    status = ndpp::process_inelastic(
+      jobs, s, tolerance, min_rel_threshold, num_threads, nu, plain);
+  }
+  check_status(status);
+  const std::size_t ng = s.n_groups(), na = s.n_angle();
+  return nb::make_tuple(to_python(nu, ng, na), to_python(plain, ng, na));
+}
+
+// The fission spectra (see ndpp::process_chi): reaction r has its spectra,
+// its cross section, and the initial grid grid[offset[r]:offset[r + 1]]
+nb::tuple process_chi(nb::list reactions, nb::list xs, const IntArray1D& offset,
+  const Array1D& grid, const Array1D& xs_grid, double tolerance,
+  double min_rel_threshold, int num_threads, const SectionSettings& settings)
+{
+  const std::size_t n = nb::len(reactions);
+  if (n == 0 || nb::len(xs) != n || offset.shape(0) != n + 1 ||
+      static_cast<std::size_t>(offset.data()[n]) != grid.shape(0))
+    throw std::invalid_argument("inconsistent fission reactions");
+  std::vector<ndpp::ChiTable> rx;
+  std::vector<ndpp::Tabulated1D> x;
+  for (std::size_t r = 0; r < n; ++r) {
+    rx.push_back(nb::cast<const ChiTable&>(reactions[r]).view());
+    x.push_back(nb::cast<const OwnedTabulated1D&>(xs[r]).view());
+    if (rx[r].n_delayed != rx[0].n_delayed)
+      throw std::invalid_argument("reactions with different delayed groups");
+  }
+  std::vector<std::size_t> off(offset.data(), offset.data() + n + 1);
+  const ndpp::Settings s = settings.view();
+  ndpp::ChiJobs jobs {rx.data(), x.data(), static_cast<int>(n), off.data(),
+    grid.data(), xs_grid.data(), xs_grid.shape(0)};
+  ndpp::Tabulated out;
+  int status;
+  {
+    nb::gil_scoped_release release;
+    status = ndpp::process_chi(
+      jobs, s, tolerance, min_rel_threshold, num_threads, out);
+  }
+  check_status(status);
+  return to_python(out, s.n_groups(), rx[0].n_angle(s));
+}
+
 } // namespace
 
 //==============================================================================
@@ -1896,6 +2069,36 @@ NB_MODULE(_core, m)
     "center_of_mass"_a, "q_value"_a, "num_threads"_a, "Eouts"_a, "legendre"_a,
     "order"_a, "mus"_a.none(), "mus_grid"_a.none(), "wgts"_a.none(), "awr"_a,
     "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a, "freegas_tolerance"_a);
+
+  nb::class_<SectionSettings>(m, "Settings")
+    .def(
+      nb::init<const Array1D&, bool, int, const OptArray1D&, const OptArray1D&,
+        const OptArray2D&, double, double, double, bool, double>(),
+      "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
+      "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
+      "freegas_tolerance"_a);
+  m.def(
+    "process_elastic",
+    [](const ReactionTable& t, const Array1D& grid, double tol, double thr,
+      int nt, const SectionSettings& st) {
+      return process_normalized(t, grid, tol, thr, nt, st, true);
+    },
+    "reaction"_a, "Ein_grid"_a, "tolerance"_a, "min_rel_threshold"_a,
+    "num_threads"_a, "settings"_a);
+  m.def(
+    "process_thermal",
+    [](const ThermalTable& t, const Array1D& grid, double tol, double thr,
+      int nt, const SectionSettings& st) {
+      return process_normalized(t, grid, tol, thr, nt, st, false);
+    },
+    "thermal"_a, "Ein_grid"_a, "tolerance"_a, "min_rel_threshold"_a,
+    "num_threads"_a, "settings"_a);
+  m.def("process_inelastic", &process_inelastic, "reactions"_a, "job_group"_a,
+    "job_reaction"_a, "offset"_a, "grid"_a, "tolerance"_a,
+    "min_rel_threshold"_a, "num_threads"_a, "settings"_a);
+  m.def("process_chi", &process_chi, "reactions"_a, "xs"_a, "offset"_a,
+    "grid"_a, "xs_grid"_a, "tolerance"_a, "min_rel_threshold"_a,
+    "num_threads"_a, "settings"_a);
 
   nb::class_<NBodyTable>(m, "NBodyTable")
     .def(nb::init<double, double, double, int>(), "total_mass"_a, "awr"_a,

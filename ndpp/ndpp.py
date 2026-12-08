@@ -39,7 +39,7 @@ from .sparsescatter import *
 from . import _core
 from . import evaluators as _evaluators
 from .tables import reaction_table, chi_table, compiled_table, \
-    thermal_table
+    thermal_table, _tabulated1d as tabulated1d
 from .twobody_fgk import freegas_uses_cxs
 from .integrators import _FREEGAS_TOLERANCE
 
@@ -744,7 +744,7 @@ class Ndpp(object):
 
         # Use the C++ driver when all of the data has a C++ representation
         out = None
-        if _evaluators._linearizer is _evaluators.ADAPTIVE_LINEARIZER:
+        if self._use_core_sections:
             if inelastic_distribution:
                 thermal_args = inelastic_args[:3]
             else:
@@ -753,13 +753,21 @@ class Ndpp(object):
                                   inelastic_distribution, elastic_parts,
                                   lib.energy_max)
             if table is not None:
-                fmt = self.scatter_format
-                order = self.order if fmt == 'legendre' else 0
-                out = self._linearize_compiled(
-                    _core.linearize_thermal, table, inputs, fmt, order,
-                    mu_bins, None, None, lib.atomic_weight_ratio, kT, 0.)
-        grid, results = out if out is not None else \
-            self._linearize_python(inputs)
+                try:
+                    section = _core.process_thermal(
+                        table,
+                        np.ascontiguousarray(Ein_grid, dtype=np.float64),
+                        self.tolerance, self.minimum_relative_threshold,
+                        max(self.num_threads, 1),
+                        self._core_settings(mu_bins, None, None, kT, 0.))
+                except (_core.DriverUnsupported, ValueError):
+                    pass
+                else:
+                    self.elastic_energy[strT] = section[0]
+                    self.elastic[strT] = SparseScatters(
+                        _sparse_scatters(section))
+                    return
+        grid, results = self._linearize_python(inputs)
 
         # Now lets combine our grids together
         Ein_grid = np.concatenate(grid)
@@ -949,6 +957,49 @@ class Ndpp(object):
                 data[k], self.minimum_relative_threshold, fmt)
         return [energy], [results]
 
+    def _core_settings(self, mu_bins, mus_grid, wgts, kT, freegas_cutoff,
+                       chi=False):
+        """Settings of the C++ section drivers.
+
+        Parameters
+        ----------
+        mu_bins : numpy.ndarray of float or None
+            Cosine bin boundaries for the histogram representation
+        mus_grid : numpy.ndarray of float or None
+            Cosines of the Legendre quadrature
+        wgts : numpy.ndarray of float or None
+            Weights of the Legendre quadrature
+        kT : float
+            Target temperature in eV
+        freegas_cutoff : float
+            Incoming energy in eV below which free-gas elastic scattering
+            is used
+        chi : bool, optional
+            Whether the settings are for fission spectra, which integrate
+            over all cosines
+
+        Returns
+        -------
+        ndpp._core.Settings
+
+        """
+        if chi:
+            legendre, order, mu_bins = False, 0, np.array([-1., 1.])
+        else:
+            legendre = self.scatter_format == 'legendre'
+            order = self.order if legendre else 0
+        return _core.Settings(
+            np.ascontiguousarray(self.group_edges, dtype=np.float64),
+            legendre, order, mu_bins, mus_grid, wgts,
+            float(self.library.atomic_weight_ratio), kT, freegas_cutoff,
+            freegas_uses_cxs(), _FREEGAS_TOLERANCE)
+
+    @property
+    def _use_core_sections(self):
+        """Whether the C++ section drivers may be used (only with the
+        adaptive linearizer, which they reproduce)."""
+        return _evaluators._linearizer is _evaluators.ADAPTIVE_LINEARIZER
+
     def _linearize_python(self, inputs):
         """Run :func:`linearizer_wrapper` for each interval, in a process
         pool if :attr:`num_threads` is positive.
@@ -1088,13 +1139,35 @@ class Ndpp(object):
         inputs = [(Ein_grid[e: e + 2],) + linearize_args
                   for e in range(len(Ein_grid) - 1)]
 
-        # Run in C++ where the data allows, else in serial or parallel
-        # Python mode
-        grid, results = self._linearize(inputs, func_args)
+        # The whole section in C++ where the data allows
+        section = None
+        table = reaction_table(self.library.reactions[2],
+                               self.library.reactions[2].products[0],
+                               self.library.reactions[2].xs[strT], awr) \
+            if self._use_core_sections else None
+        if table is not None:
+            try:
+                section = _core.process_elastic(
+                    table, np.ascontiguousarray(Ein_grid, dtype=np.float64),
+                    self.tolerance, self.minimum_relative_threshold,
+                    max(self.num_threads, 1),
+                    self._core_settings(mu_bins, mus_grid, wgts, kT,
+                                        freegas_cutoff))
+            except (_core.DriverUnsupported, ValueError):
+                section = None
+
+        # Otherwise run in serial or parallel Python mode
+        if section is None:
+            grid, results = self._linearize(inputs, func_args)
 
         # Reverse what we did to the group structure
         if self.group_edges[0] == 0.:
             self.group_structure.group_edges[0] = _LOW_ENERGY
+
+        if section is not None:
+            self.elastic_energy[strT] = section[0]
+            self.elastic[strT] = SparseScatters(_sparse_scatters(section))
+            return
 
         # Now lets combine our grids together
         Ein_grid = np.concatenate(grid)
@@ -1121,6 +1194,79 @@ class Ndpp(object):
         self.elastic[strT] = np.append(self.elastic[strT],
                                        [self.elastic[strT][-1]])
         self.elastic[strT] = SparseScatters(self.elastic[strT])
+
+    def _process_inelastic_core(self, rxns, products, xs_funcs, thresholds,
+                                mu_bins, mus_grid, wgts, kT):
+        """Compute the inelastic section with the C++ driver
+        (:func:`ndpp._core.process_inelastic`), which reproduces the Python
+        loops of :meth:`_compute_inelastic`.
+
+        Parameters
+        ----------
+        rxns : list of openmc.data.Reaction
+            Inelastic reactions
+        products : list of openmc.data.Product
+            Outgoing neutron of each reaction
+        xs_funcs : list of openmc.data.Tabulated1D
+            Cross section of each reaction
+        thresholds : list of float
+            Threshold energy of each reaction in eV
+        mu_bins : numpy.ndarray of float or None
+            Cosine bin boundaries for the histogram representation
+        mus_grid : numpy.ndarray of float or None
+            Cosines of the Legendre quadrature
+        wgts : numpy.ndarray of float or None
+            Weights of the Legendre quadrature
+        kT : float
+            Target temperature in eV
+
+        Returns
+        -------
+        bool
+            Whether the section was computed (and stored)
+
+        """
+        if not self._use_core_sections:
+            return False
+        awr = self.library.atomic_weight_ratio
+        tables = [reaction_table(rxn, products[r], xs_funcs[r], awr)
+                  for r, rxn in enumerate(rxns)]
+        if any(t is None for t in tables):
+            return False
+
+        # The initial grid of each (incoming group, reaction) pair
+        job_group, job_reaction, grids = [], [], []
+        for g in range(self.num_groups):
+            for r in range(len(rxns)):
+                if thresholds[r] > self.group_edges[g + 1]:
+                    continue
+                job_group.append(g)
+                job_reaction.append(r)
+                grids.append(np.geomspace(
+                    max(thresholds[r], self.group_edges[g]),
+                    self.group_edges[g + 1], num=_NUM_ENERGY_SUBDIV + 1,
+                    endpoint=True))
+        if not grids:
+            return False
+        offset = np.cumsum([0] + [len(x) for x in grids])
+        try:
+            nu, plain = _core.process_inelastic(
+                tables, np.array(job_group, dtype=np.int64),
+                np.array(job_reaction, dtype=np.int64),
+                offset.astype(np.int64),
+                np.ascontiguousarray(np.concatenate(grids), dtype=np.float64),
+                self.tolerance, self.minimum_relative_threshold,
+                max(self.num_threads, 1),
+                self._core_settings(mu_bins, mus_grid, wgts, kT, 0.))
+        except (_core.DriverUnsupported, ValueError):
+            return False
+        if len(nu[0]) == 0:
+            return False
+
+        self.inelastic_energy = nu[0]
+        self.nu_inelastic = SparseScatters(_sparse_scatters(nu))
+        self.inelastic = SparseScatters(_sparse_scatters(plain))
+        return True
 
     def _compute_inelastic(self, kT, strT):
         """Compute the pre-processed energy-angle data from the inelastic
@@ -1183,6 +1329,11 @@ class Ndpp(object):
             mu_bins = None
         else:
             mu_bins = np.linspace(-1, 1, self.num_angle + 1, endpoint=True)
+
+        # The whole section in C++ where the data allows
+        if self._process_inelastic_core(rxns, products, xs_funcs, thresholds,
+                                        mu_bins, mus_grid, wgts, kT):
+            return
 
         # Loop over incoming groups so we dont have too much memory storage
         # for each reaction at once before we combine the data
@@ -1388,6 +1539,65 @@ class Ndpp(object):
         self.nu_inelastic = SparseScatters(self.nu_inelastic)
         self.inelastic = SparseScatters(self.inelastic)
 
+    def _process_chi_core(self, rxns, xs_funcs, thresholds, n_delayed, kT,
+                          strT):
+        """Compute the fission spectra with the C++ driver
+        (:func:`ndpp._core.process_chi`), which reproduces the Python loops
+        of :meth:`_compute_chi`.
+
+        Parameters
+        ----------
+        rxns : list of openmc.data.Reaction
+            Fission reactions
+        xs_funcs : list of openmc.data.Tabulated1D
+            Cross section of each reaction
+        thresholds : list of float
+            Threshold energy of each reaction in eV
+        n_delayed : int
+            Number of delayed neutron precursor groups
+        kT : float
+            Target temperature in eV
+        strT : str
+            Temperature string (e.g., '294K') used to index the results
+
+        Returns
+        -------
+        bool
+            Whether the section was computed (and stored)
+
+        """
+        if not self._use_core_sections:
+            return False
+        awr = self.library.atomic_weight_ratio
+        tables = [chi_table(rxn, awr, n_delayed) for rxn in rxns]
+        if any(t is None for t in tables) or \
+                any(type(x) is not openmc.data.Tabulated1D for x in xs_funcs):
+            return False
+        grids = [np.geomspace(max(thresholds[r], self.group_edges[0]),
+                              self.group_edges[-1],
+                              num=_NUM_ENERGY_SUBDIV + 1)
+                 for r in range(len(rxns))]
+        offset = np.cumsum([0] + [len(x) for x in grids])
+        xs_grid = np.unique(np.clip(xs_funcs[0].x, self.group_edges[0],
+                                    self.group_edges[-1]))
+        try:
+            section = _core.process_chi(
+                tables, [tabulated1d(x) for x in xs_funcs],
+                offset.astype(np.int64),
+                np.ascontiguousarray(np.concatenate(grids), dtype=np.float64),
+                np.ascontiguousarray(xs_grid, dtype=np.float64),
+                self.tolerance, self.minimum_relative_threshold,
+                max(self.num_threads, 1),
+                self._core_settings(None, None, None, kT,
+                                    self.freegas_cutoff, chi=True))
+        except (_core.DriverUnsupported, ValueError):
+            return False
+
+        self.chi_energy[strT] = section[0]
+        self.chi[strT] = SparseScatters(_sparse_scatters(section))
+        self.num_delayed_groups = n_delayed
+        return True
+
     def _compute_chi(self, kT, strT):
         """Compute the pre-processed fission spectral data from an
         IncidentNeutron dataset.
@@ -1444,6 +1654,11 @@ class Ndpp(object):
         # inelastic scatter channels), we will put the data on to the x/s
         # grid, normalize the CDF to 1.0, and then make sure the grid
         # is thinned so we arent giving the downstream code way to much data.
+
+        # The whole section in C++ where the data allows
+        if self._process_chi_core(rxns, xs_funcs, thresholds, n_delayed, kT,
+                                  strT):
+            return
 
         rxn_results = [None] * len(rxns)
         rxn_grids = [None] * len(rxns)
@@ -1698,6 +1913,33 @@ class Ndpp(object):
             self.nu_inelastic = _unsparsify(inelastic_g_min, inelastic_g_max,
                                             nu_inelastic_flat,
                                             (self.num_groups, self.num_angle))
+
+
+def _sparse_scatters(section):
+    """SparseScatter objects of the results of a C++ section driver.
+
+    Parameters
+    ----------
+    section : tuple
+        (energy, data, g_min, g_max) as the ndpp._core.process_* functions
+        return them, with data indexed by [energy, group, order or bin]
+
+    Returns
+    -------
+    numpy.ndarray of SparseScatter
+        One matrix per energy, storing the groups g_min to g_max
+
+    """
+    _, data, g_min, g_max = section
+    out = np.empty(len(data), dtype=object)
+    for e in range(len(data)):
+        sparse = SparseScatter()
+        sparse.gout_min = int(g_min[e])
+        sparse.gout_max = int(g_max[e])
+        sparse.shape = data.shape[1:]
+        sparse.data = data[e, sparse.gout_min: sparse.gout_max + 1, :]
+        out[e] = sparse
+    return out
 
 
 def get_inelastic_xs(Eins, rxns, xs_func):
