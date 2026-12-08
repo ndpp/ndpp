@@ -188,14 +188,17 @@ class Ndpp(object):
         data is provided in a dictionary where the key is the temperature of
         the data set.
     nu_inelastic : np.ndarray
-        Inelastic scattering data, inluding the scattering multiplicity
-        [(n,xn)], calculated by the pre-processor for later use in tallying of
-        multi-group scattering matrices by OpenMC. The array has a shape of
-        (len(scatter_energy), num_groups, order)
+        Inelastic scattering data including the neutron multiplicity of
+        (n,xn) reactions: each reaction is weighted by its cross section times
+        its yield, as for OpenMC's 'nu-scatter' score. This is the matrix to
+        use for transport analysis. The array has a shape of
+        (len(inelastic_energy), num_groups, order)
     inelastic : np.ndarray
-        Inelastic scattering data calculated by the pre-processor for later use
-        in tallying of multi-group scattering matrices by OpenMC.
-        The array has a shape of (len(scatter_energy), num_groups, order)
+        Inelastic scattering data without the neutron multiplicity: each
+        reaction is weighted by its cross section only (one outgoing neutron
+        per event), as for OpenMC's 'scatter' score, and the total is the
+        inelastic cross section. The array has a shape of
+        (len(inelastic_energy), num_groups, order)
     inelastic_energy : np.ndarray
         Incoming energy grid for the inelastic scattering data (in eV)
     num_delayed_groups : int
@@ -1000,6 +1003,7 @@ class Ndpp(object):
             # Once we have the distribution variations we will combine on to a
             # unionized inelastic energy grid
             rxn_results = [None] * len(rxns)
+            rxn_plain = [None] * len(rxns)
             rxn_grids = [None] * len(rxns)
             above_threshold = False
 
@@ -1061,6 +1065,17 @@ class Ndpp(object):
                                                          return_index=True)
                 rxn_results[r] = rxn_results[r][unique_indices, ...]
 
+                # The results include the neutron yield (multiplicity). The
+                # plain scattering matrix weights each reaction by its cross
+                # section only, as OpenMC's 'scatter' score does (one
+                # outgoing neutron per event); the yield enters only the
+                # nu-scatter matrix, as for the 'nu-scatter' score
+                rxn_plain[r] = np.empty(len(rxn_grids[r]), dtype=object)
+                for i, E in enumerate(rxn_grids[r]):
+                    nu = products[r].yield_(E)
+                    rxn_plain[r][i] = rxn_results[r][i] * \
+                        (1. / nu if nu > 0. else 0.)
+
             # Now combine the data on to a unionized energy grid
             # The inelastic data can have many points and so we have to do this
             # in a memory conscious way.
@@ -1079,11 +1094,13 @@ class Ndpp(object):
 
             new_Ein_grid = []
             nu_inelastic = []
+            plain_inelastic = []
 
             # Now step through each point, compare with the neighbors and see
             # if it is necessary
             for e, Ein in enumerate(Ein_grid):
                 combined = np.zeros((self.num_groups, self.num_angle))
+                combined_plain = np.zeros_like(combined)
                 for r in range(len(rxn_grids)):
                     # Include reactions above threshold whose grid covers Ein;
                     # the last point of each grid is included (excluding it
@@ -1094,6 +1111,7 @@ class Ndpp(object):
                         continue
                     if len(grid_r) == 1:
                         combined += rxn_results[r][0].toarray()
+                        combined_plain += rxn_plain[r][0].toarray()
                         continue
 
                     # Find the interval containing Ein and interpolate
@@ -1102,6 +1120,8 @@ class Ndpp(object):
                     f = (Ein - grid_r[i]) / (grid_r[i + 1] - grid_r[i])
                     combined += ((1. - f) * rxn_results[r][i] +
                                  f * rxn_results[r][i + 1]).toarray()
+                    combined_plain += ((1. - f) * rxn_plain[r][i] +
+                                       f * rxn_plain[r][i + 1]).toarray()
 
                 if len(nu_inelastic) >= 2:
                     # If we have enough points already, use our latest point
@@ -1109,30 +1129,29 @@ class Ndpp(object):
                     # if the point calculated (and kept) immediately prior to
                     # this is useful
 
-                    # First create a dense array from our last two entries
-                    # in nu_inelastic
-                    nu_inel_2 = nu_inelastic[-2].toarray()
-                    nu_inel_1 = nu_inelastic[-1].toarray()
-
-                    # Find the interpolable result
+                    # The middle point is needed if linear interpolation
+                    # between its neighbors misses either matrix (with or
+                    # without the yield) by more than the tolerance
                     f = (new_Ein_grid[-1] - new_Ein_grid[-2]) / \
                         (Ein - new_Ein_grid[-2])
-                    results_interp = (1. - f) * nu_inel_2 + f * combined
+                    needed = False
+                    for kept, latest in ((nu_inelastic, combined),
+                                         (plain_inelastic, combined_plain)):
+                        middle = kept[-1].toarray()
+                        interp = (1. - f) * kept[-2].toarray() + f * latest
+                        # Zero entries are expected in sparse results, so
+                        # ignore the resulting divisions by zero
+                        with np.errstate(divide='ignore', invalid='ignore'):
+                            error = np.abs(np.nan_to_num(
+                                np.divide(interp - middle, middle)))
+                        if not np.all(error < self.tolerance):
+                            needed = True
+                            break
 
-                    # Now see if the interpolable result is within our
-                    # tolerance; if it is, keep it.
-                    error = results_interp - nu_inel_1
-                    # Avoid division by 0 errors since they are fully expected
-                    # with our sparse results
-                    with np.errstate(divide='ignore', invalid='ignore'):
-                        error = \
-                            np.abs(np.nan_to_num(np.divide(error, nu_inel_1)))
-
-                    if np.all(error < self.tolerance):
-                        # If the error is sufficiently small, the middle point
-                        # is not needed
+                    if not needed:
                         del new_Ein_grid[-1]
                         del nu_inelastic[-1]
+                        del plain_inelastic[-1]
 
                 # Add the point we just calculated, unless this is the last
                 # point in the set.
@@ -1146,31 +1165,38 @@ class Ndpp(object):
                         SparseScatter(combined,
                                       self.minimum_relative_threshold,
                                       self.scatter_format))
+                    plain_inelastic.append(
+                        SparseScatter(combined_plain,
+                                      self.minimum_relative_threshold,
+                                      self.scatter_format))
 
             # And add to our growing list of energies and results
             if self.inelastic_energy is not None:
                 self.inelastic_energy = np.append(self.inelastic_energy,
                                                   new_Ein_grid)
                 self.nu_inelastic = np.append(self.nu_inelastic, nu_inelastic)
+                plain = np.append(plain, plain_inelastic)
             else:
                 # First time through, nothing to append to
                 self.inelastic_energy = np.array(new_Ein_grid)
                 self.nu_inelastic = np.array(nu_inelastic)
+                plain = np.array(plain_inelastic)
 
-        # Convert the nu_inelastic data into inelastic data, we will do this by
-        # normalizing nu_inelastic and scale by the inelastic_xs
+        # Scale the plain (cross section weighted) matrix so that its total
+        # is exactly the inelastic cross section, removing the small errors
+        # of integration and interpolation
         inelastic_xs = get_inelastic_xs(self.inelastic_energy, rxns, xs_funcs)
-        inelastic = np.zeros_like(self.nu_inelastic)
+        inelastic = np.zeros_like(plain)
         for e in range(len(self.inelastic_energy)):
             if self.scatter_format == 'legendre':
-                norm = np.sum(self.nu_inelastic[e].data[:, 0])
+                norm = np.sum(plain[e].data[:, 0])
             else:
-                norm = np.sum(self.nu_inelastic[e].data[:, :])
+                norm = np.sum(plain[e].data[:, :])
 
             if norm > 0.:
-                inelastic[e] = self.nu_inelastic[e] / norm * inelastic_xs[e]
+                inelastic[e] = plain[e] / norm * inelastic_xs[e]
             else:
-                inelastic[e] = self.nu_inelastic[e]
+                inelastic[e] = plain[e]
 
         self.inelastic = inelastic
 

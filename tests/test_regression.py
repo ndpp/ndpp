@@ -6,6 +6,7 @@ reference/README.md), from the synthetic cases in synthetic.py.
 """
 import os
 
+import numpy as np
 import pytest
 
 import openmc.data
@@ -59,3 +60,36 @@ def test_matches_reference(case, tmp_path):
         # (which drifts by a few ulps) and this package with np.geomspace
         assert n_common >= 0.95 * n_ref, (key, n_common, n_ref, n_new)
         assert diff < TOLERANCE, (key, diff)
+
+
+def _inelastic(library):
+    groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
+    n = ndpp.Ndpp(library.name, None, True, groups, SCATTER_FORMAT, ORDER,
+                  num_threads=0, library=library)
+    n._compute_inelastic(0.0253, '294K')
+    energy = np.asarray(n.inelastic_energy)
+    return (energy, np.array([m.toarray() for m in n.inelastic]),
+            np.array([m.toarray() for m in n.nu_inelastic]))
+
+
+@pytest.mark.slow
+def test_inelastic_excludes_multiplicity():
+    # The plain inelastic matrix weights each reaction by its cross section
+    # only (OpenMC's 'scatter' score), so it must not change when the (n,2n)
+    # yield does; with every yield equal to one it equals the nu matrix (to
+    # the sparse storage threshold; the old, nu-shaped definition differed
+    # by about 0.1)
+    from synthetic import T1
+    library = CASES['continuum']()
+    E2, plain2, nu2 = _inelastic(library)
+    library.reactions[16].products[0].yield_ = T1([1e-5, 2e7], [1., 1.])
+    E1, plain1, nu1 = _inelastic(library)
+
+    common, i2, i1 = np.intersect1d(E2, E1, return_indices=True)
+    above = common > 1.12e7   # (n,2n) open
+    assert above.sum() > 5
+    scale = np.abs(plain1).max()
+    assert np.abs(plain2[i2] - plain1[i1]).max() < 1e-6 * scale
+    assert np.abs(nu1 - plain1).max() < 1e-6 * scale
+    # ...while the nu matrix does count the second neutron
+    assert np.abs(nu2[i2][above] - nu1[i1][above]).max() > 1e-3 * scale

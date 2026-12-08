@@ -17,7 +17,7 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
 
 ## Why pyndpp is patched
 
-`pyndpp_patches/` holds five patches against that commit (apply with
+`pyndpp_patches/` holds six patches against that commit (apply with
 `patch -p1` in a checkout of the branch):
 
 1. `01-run-as-is.diff`: the minimum needed for pyndpp to run at all on these
@@ -107,6 +107,14 @@ exact-kinematics Monte Carlo; many of the fixes below were found that way.
      dropped the whole reaction at that incoming energy (about 1 in 200
      energies for U-235 MT 17 and 91) and made results vary from run to run.
 
+6. `06-cross-section-weighted-inelastic.diff`: a change of definition, not
+   a bug fix. pyndpp built the plain (non-nu) inelastic matrix by rescaling
+   the nu-weighted shape to the inelastic cross section, so (n,2n) and (n,3n)
+   counted two and three times in its shape. Like the legacy Fortran NDPP and
+   OpenMC's `scatter` score (one outgoing neutron per event), it now weights
+   each reaction by its cross section only; the yield enters only the nu
+   matrix, as for OpenMC's `nu-scatter` score.
+
 The generator also replaces the 2018 Boltzmann constant (CODATA 2014) with the
 current one (CODATA 2018) so temperature-dependent results are comparable.
 
@@ -128,6 +136,7 @@ patch -p1 < .../tests/reference/pyndpp_patches/02-bug-fixes.diff
 patch -p1 < .../tests/reference/pyndpp_patches/03-accurate-free-gas.diff
 patch -p1 < .../tests/reference/pyndpp_patches/04-review-fixes.diff
 patch -p1 < .../tests/reference/pyndpp_patches/05-exact-correlated-and-zero-width.diff
+patch -p1 < .../tests/reference/pyndpp_patches/06-cross-section-weighted-inelastic.diff
 ../pyndpp-env/bin/python setup.py build_ext --inplace
 
 cd .../tests/reference
