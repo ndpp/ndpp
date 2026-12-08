@@ -53,7 +53,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "openmc @ git+https://github.com/openmc-dev/openmc.git@develop"
       - name: Install NDPP
-        run: python -m pip install ".[test]"
+        # In-place editable install, as in development: the tests import
+        # ndpp from the source tree, so the extension must be built there
+        run: |
+          python -m pip install scikit-build-core nanobind
+          python -m pip install --no-build-isolation \
+            -Ceditable.mode=inplace -e ".[test]"
       - name: Test
         run: python -m pytest tests --run-slow
 
