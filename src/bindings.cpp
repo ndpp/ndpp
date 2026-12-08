@@ -687,6 +687,8 @@ struct OwnedTabularSet {
   std::vector<double> p;
   std::vector<int> interpolation;
 
+  OwnedTabularSet() = default;
+
   OwnedTabularSet(const SizeArray1D& offset_, const Array1D& x_,
     const Array1D& p_, const Int32Array1D& interpolation_)
     : offset(to_size_vector(offset_)), x(to_vector(x_)), p(to_vector(p_)),
@@ -941,28 +943,63 @@ public:
     d_.adist = adist_.view();
   }
 
+  // An analytic outgoing energy distribution (law: 1 Maxwell, 2 evaporation,
+  // 3 Watt), with theta (or Watt's a) and Watt's b as functions of incoming
+  // energy and the restriction energy u
+  UncorrelatedTable(int law, const OwnedTabulated1D& theta,
+    std::optional<OwnedTabulated1D> b, double u, const Array1D& angle_energy,
+    const OwnedTabularSet& adist)
+    : angle_energy_(to_vector(angle_energy)), adist_(adist),
+      theta_(std::make_unique<OwnedTabulated1D>(theta))
+  {
+    if (law < ndpp::AnalyticEnergy::MAXWELL || law > ndpp::AnalyticEnergy::WATT)
+      throw std::invalid_argument("unknown analytic energy law");
+    if ((law == ndpp::AnalyticEnergy::WATT) != b.has_value())
+      throw std::invalid_argument("b is needed for (only) the Watt law");
+    if (angle_energy_.size() == 1 || adist_.size() != angle_energy_.size())
+      throw std::invalid_argument("cosine tables need at least two incoming "
+                                  "energies and a table for each (or none "
+                                  "for isotropic scattering)");
+    d_.analytic.law = law;
+    d_.analytic.theta = theta_->view();
+    if (b) {
+      b_ = std::make_unique<OwnedTabulated1D>(*b);
+      d_.analytic.b = b_->view();
+    }
+    d_.analytic.u = u;
+    d_.angle_energy = angle_energy_.data();
+    d_.n_angle_energy = angle_energy_.size();
+    d_.adist = adist_.view();
+  }
+
   UncorrelatedTable(const UncorrelatedTable&) = delete;
   UncorrelatedTable& operator=(const UncorrelatedTable&) = delete;
+
+  // Whether the outgoing energy distribution is analytic
+  bool analytic() const
+  {
+    return d_.analytic.law != ndpp::AnalyticEnergy::NONE;
+  }
 
   OutArray integrate_cm_legendre(
     double Ein, const Array1D& Eouts, double awr, int order) const
   {
     std::vector<double> work(d_.workspace_size());
-    return cm_legendre(d_.at(Ein, work.data()), Ein, Eouts, awr, order);
+    return cm_legendre(at(Ein, work), Ein, Eouts, awr, order);
   }
 
   OutArray integrate_cm_histogram(
     double Ein, const Array1D& Eouts, double awr, const Array1D& mus) const
   {
     std::vector<double> work(d_.workspace_size());
-    return cm_histogram(d_.at(Ein, work.data()), Ein, Eouts, awr, mus);
+    return cm_histogram(at(Ein, work), Ein, Eouts, awr, mus);
   }
 
   OutArray integrate_lab_legendre(double Ein, const Array1D& Eouts, int order,
     const OptArray1D& mus_grid, const OptArray2D& wgts) const
   {
     std::vector<double> work(d_.workspace_size());
-    const ndpp::Uncorrelated d = d_.at(Ein, work.data());
+    const ndpp::Uncorrelated d = at(Ein, work);
     int n = n_edges_checked(Eouts);
     auto out = zeros(n - 1, order + 1);
     std::vector<double> moments(order + 1);
@@ -976,7 +1013,7 @@ public:
     double Ein, const Array1D& Eouts, const Array1D& mus) const
   {
     std::vector<double> work(d_.workspace_size());
-    const ndpp::Uncorrelated d = d_.at(Ein, work.data());
+    const ndpp::Uncorrelated d = at(Ein, work);
     int n = n_edges_checked(Eouts);
     int n_mus = static_cast<int>(mus.shape(0));
     auto out = zeros(n - 1, n_mus - 1);
@@ -990,10 +1027,22 @@ public:
   const ndpp::UncorrelatedTable& view() const { return d_; }
 
 private:
+  // The distribution at Ein, with work sized by workspace_size()
+  ndpp::Uncorrelated at(double Ein, std::vector<double>& work) const
+  {
+    const ndpp::Uncorrelated d = d_.at(Ein, work.data());
+    if (d.edist.n == 0)
+      throw std::runtime_error("the analytic energy distribution could not "
+                               "be linearized");
+    return d;
+  }
+
   std::vector<double> energy_energy_;
   OwnedTabularSet edist_;
   std::vector<double> angle_energy_;
   OwnedTabularSet adist_;
+  std::unique_ptr<OwnedTabulated1D> theta_;
+  std::unique_ptr<OwnedTabulated1D> b_;
   ndpp::UncorrelatedTable d_ {};
 };
 
@@ -1623,6 +1672,9 @@ NB_MODULE(_core, m)
   m.attr("ADIST_TABULAR") = static_cast<int>(ndpp::ADIST_TABULAR);
   m.attr("ADIST_UNIFORM") = static_cast<int>(ndpp::ADIST_UNIFORM);
   m.attr("ADIST_DISCRETE") = static_cast<int>(ndpp::ADIST_DISCRETE);
+  m.attr("MAXWELL") = static_cast<int>(ndpp::AnalyticEnergy::MAXWELL);
+  m.attr("EVAPORATION") = static_cast<int>(ndpp::AnalyticEnergy::EVAPORATION);
+  m.attr("WATT") = static_cast<int>(ndpp::AnalyticEnergy::WATT);
   m.attr("FREEGAS_MAX_MOMENTS") = ndpp::freegas_sab::MAX_MOMENTS;
 
   nb::class_<Uncorrelated>(m, "Uncorrelated")
@@ -1763,6 +1815,10 @@ NB_MODULE(_core, m)
            const OwnedTabularSet&>(),
       "energy_energy"_a, "edist"_a, "energy_histogram"_a, "angle_energy"_a,
       "adist"_a)
+    .def(nb::init<int, const OwnedTabulated1D&, std::optional<OwnedTabulated1D>,
+           double, const Array1D&, const OwnedTabularSet&>(),
+      "law"_a, "theta"_a, "b"_a.none(), "u"_a, "angle_energy"_a, "adist"_a)
+    .def_prop_ro("analytic", &UncorrelatedTable::analytic)
     .def("integrate_cm_legendre", &UncorrelatedTable::integrate_cm_legendre,
       "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
     .def("integrate_cm_histogram", &UncorrelatedTable::integrate_cm_histogram,

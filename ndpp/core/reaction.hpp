@@ -23,48 +23,6 @@ namespace ndpp {
 // Functions of incoming energy
 //==============================================================================
 
-// Value of a tabulated function at a scalar x, as
-// openmc.data.Tabulated1D._interpolate_scalar: zero outside the data except
-// within 1e-14 of either end, and the interval found with
-// searchsorted(side='right')
-NDPP_HD inline double tabulated1d_scalar(const Tabulated1D& f, double x)
-{
-  const std::size_t n = f.n;
-  if (x < f.x[0])
-    return std::fabs(x - f.x[0]) <= 1e-14 ? f.y[0] : 0.;
-  if (x > f.x[n - 1])
-    return std::fabs(x - f.x[n - 1]) <= 1e-14 ? f.y[n - 1] : 0.;
-  if (x == f.x[0])
-    return f.y[0];
-  if (x == f.x[n - 1])
-    return f.y[n - 1];
-
-  const std::size_t idx = bisect(f.x, x, 0, n) - 1;
-  // The region is the first whose breakpoint is past idx + 1, or the last
-  long law = f.interpolation[f.n_regions - 1];
-  for (std::size_t k = 0; k < f.n_regions; ++k) {
-    if (static_cast<long>(idx) < f.breakpoints[k] - 1) {
-      law = f.interpolation[k];
-      break;
-    }
-  }
-  const double xi = f.x[idx], xi1 = f.x[idx + 1];
-  const double yi = f.y[idx], yi1 = f.y[idx + 1];
-  switch (law) {
-  case HISTOGRAM:
-    return yi;
-  case LINLIN:
-    return yi + (x - xi) / (xi1 - xi) * (yi1 - yi);
-  case LINLOG:
-    return yi + std::log(x / xi) / std::log(xi1 / xi) * (yi1 - yi);
-  case LOGLIN:
-    return yi * std::exp((x - xi) / (xi1 - xi) * std::log(yi1 / yi));
-  default:
-    return yi *
-           std::exp(std::log(x / xi) / std::log(xi1 / xi) * std::log(yi1 / yi));
-  }
-}
-
 // A function of incoming energy: an openmc.data.Tabulated1D or an
 // openmc.data.Polynomial (a numpy Polynomial, evaluated as numpy does:
 // the argument mapped by off + scl * x, then Horner's rule)
@@ -234,6 +192,8 @@ struct DistributionTable {
     }
     default: {
       const Uncorrelated d = uncorrelated.at(Ein, work);
+      if (d.edist.n == 0)
+        return EVAL_UNSUPPORTED; // a failed linearization
       double* y = work + uncorrelated.workspace_size();
       if (cm) {
         integrate_cm(d, Ein, s, out, y);

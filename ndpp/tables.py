@@ -176,12 +176,20 @@ def uncorrelated_table(dist):
     -------
     ndpp._core.UncorrelatedTable or None
         The distribution, or None unless the outgoing energy distribution is
-        an openmc.data.ContinuousTabular of tabular densities and the
+        an openmc.data.ContinuousTabular of tabular densities (or an
+        openmc.data.MaxwellEnergy, Evaporation or WattEnergy with tabulated
+        parameters, which is linearized at each incoming energy) and the
         cosine distribution is absent (isotropic) or an
         openmc.data.AngleDistribution of tabular or uniform densities
 
     """
     edist = dist.energy
+    analytic = _analytic_energy(edist)
+    if analytic is not None:
+        tables = _angle_tables(dist.angle)
+        if tables is None:
+            return None
+        return _core.UncorrelatedTable(*analytic, *tables)
     if type(edist) is not openmc.data.ContinuousTabular or \
             len(edist.energy) < 2:
         return None
@@ -198,6 +206,26 @@ def uncorrelated_table(dist):
     return _core.UncorrelatedTable(
         np.ascontiguousarray(edist.energy, dtype=np.float64),
         tabular_set(edist.energy_out), histogram, angle_energy, adist)
+
+
+def _analytic_energy(edist):
+    """Arguments of the analytic ndpp._core.UncorrelatedTable constructor
+    before the cosine tables: (law, theta or a, b, u), or None if edist is
+    not an analytic law with tabulated parameters."""
+    if type(edist) is openmc.data.MaxwellEnergy:
+        law, f, b = _core.MAXWELL, edist.theta, None
+    elif type(edist) is openmc.data.Evaporation:
+        law, f, b = _core.EVAPORATION, edist.theta, None
+    elif type(edist) is openmc.data.WattEnergy:
+        law, f, b = _core.WATT, edist.a, edist.b
+        if type(b) is not openmc.data.Tabulated1D:
+            return None
+        b = _tabulated1d(b)
+    else:
+        return None
+    if type(f) is not openmc.data.Tabulated1D:
+        return None
+    return law, _tabulated1d(f), b, float(edist.u)
 
 
 def _angle_tables(angle):

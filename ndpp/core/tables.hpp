@@ -294,12 +294,147 @@ struct CorrelatedTable {
 // Uncorrelated angle-energy
 //==============================================================================
 
+//==============================================================================
+// Analytic outgoing energy distributions
+//==============================================================================
+
+// Maximum number of points of a linearized analytic energy distribution
+inline constexpr std::size_t ANALYTIC_MAX_POINTS = 32768;
+
+// Relative tolerance of the linearization (interpolators._LIN_TOL)
+inline constexpr double ANALYTIC_TOLERANCE = 1e-5;
+
+// Lower end of the linearization of a distribution starting at zero
+// (distributions._LOW_ENERGY) [eV]
+inline constexpr double ANALYTIC_LOW_ENERGY = 1e-5;
+
+// An analytic outgoing energy distribution (openmc.data.MaxwellEnergy,
+// Evaporation or WattEnergy), linearized at each incoming energy as
+// ndpp.distributions.tabulate_energy_distribution does
+struct AnalyticEnergy {
+  enum Law : int { NONE = 0, MAXWELL = 1, EVAPORATION = 2, WATT = 3 };
+  int law;
+  Tabulated1D theta; // theta (Maxwell, evaporation) or a (Watt) [eV]
+  Tabulated1D b;     // b (Watt) [1/eV]
+  double u;          // restriction energy [eV]
+
+  // Doubles of workspace of linearize(): output and stack
+  NDPP_HD static std::size_t workspace_size()
+  {
+    return 4 * ANALYTIC_MAX_POINTS;
+  }
+
+  // Density at Eout for incoming energy Ein, as
+  // ndpp.distributions.energy_pdf
+  NDPP_HD double pdf(double Eout, double Ein) const
+  {
+    const double hi = dmax(Ein - u, 0.);
+    if (!(Eout > 0. && Eout <= hi))
+      return 0.;
+    const double sqrt_pi = std::sqrt(PI);
+    if (law == MAXWELL) {
+      const double th = tabulated1d_scalar(theta, Ein);
+      const double x = (Ein - u) / th;
+      const double norm =
+        std::pow(th, 1.5) *
+        (0.5 * sqrt_pi * std::erf(std::sqrt(x)) - std::sqrt(x) * std::exp(-x));
+      return std::sqrt(Eout) / norm * std::exp(-Eout / th);
+    } else if (law == EVAPORATION) {
+      const double th = tabulated1d_scalar(theta, Ein);
+      const double x = (Ein - u) / th;
+      const double norm = th * th * (1. - std::exp(-x) * (1. + x));
+      return Eout / norm * std::exp(-Eout / th);
+    }
+    const double a = tabulated1d_scalar(theta, Ein);
+    const double bb = tabulated1d_scalar(b, Ein);
+    const double x = (Ein - u) / a;
+    const double root_x = std::sqrt(x);
+    const double ab_4 = 0.25 * a * bb;
+    const double root_ab_4 = std::sqrt(ab_4);
+    const double norm =
+      0.5 * a * std::sqrt(PI * a * bb / 4.) * std::exp(ab_4) *
+        (std::erf(root_x - root_ab_4) + std::erf(root_x + root_ab_4)) -
+      a * std::exp(-x) * std::sinh(std::sqrt(bb * (Ein - u)));
+    return std::exp(-Eout / a) / norm * std::sinh(std::sqrt(bb * Eout));
+  }
+
+  // Linearize the density at Ein into a linear-linear tabular distribution
+  // whose arrays are the first 2 * ANALYTIC_MAX_POINTS doubles of work, as
+  // openmc.data.linearize from the ends of the outgoing energy domain.
+  // Returns a distribution with no points if the linearization needs more
+  // than ANALYTIC_MAX_POINTS points or meets a zero density at a midpoint
+  // (where the Python code divides by zero).
+  NDPP_HD Tabular linearize(double Ein, double* work) const
+  {
+    double* x_out = work;
+    double* y_out = x_out + ANALYTIC_MAX_POINTS;
+    double* x_stack = y_out + ANALYTIC_MAX_POINTS;
+    double* y_stack = x_stack + ANALYTIC_MAX_POINTS;
+    Tabular t {x_out, y_out, 0, LINLIN};
+
+    const double lo = ANALYTIC_LOW_ENERGY;
+    const double hi = dmax(Ein - u, 0.);
+    if (hi <= lo) {
+      // No outgoing energies: a zero density on a tiny interval
+      x_out[0] = lo;
+      x_out[1] = lo * (1. + 1.e-8);
+      y_out[0] = 0.;
+      y_out[1] = 0.;
+      t.n = 2;
+      return t;
+    }
+
+    // The stack holds the points still to check, the lowest energy last
+    std::size_t n_stack = 2, n_out = 0;
+    x_stack[0] = hi;
+    y_stack[0] = pdf(hi, Ein);
+    x_stack[1] = lo;
+    y_stack[1] = pdf(lo, Ein);
+    // Python evaluates the lower end first; the order does not matter here
+    while (true) {
+      const double x_high = x_stack[n_stack - 2], x_low = x_stack[n_stack - 1];
+      const double y_high = y_stack[n_stack - 2], y_low = y_stack[n_stack - 1];
+      const double x_mid = 0.5 * (x_low + x_high);
+      const double y_mid = pdf(x_mid, Ein);
+      const double y_interp =
+        y_low + (y_high - y_low) / (x_high - x_low) * (x_mid - x_low);
+      if (y_mid == 0.)
+        return t;
+      const double error = std::fabs((y_interp - y_mid) / y_mid);
+      if (error > ANALYTIC_TOLERANCE) {
+        if (n_stack == ANALYTIC_MAX_POINTS)
+          return t;
+        // Insert the midpoint below the top of the stack
+        x_stack[n_stack] = x_low;
+        y_stack[n_stack] = y_low;
+        x_stack[n_stack - 1] = x_mid;
+        y_stack[n_stack - 1] = y_mid;
+        ++n_stack;
+      } else {
+        if (n_out == ANALYTIC_MAX_POINTS - 1)
+          return t;
+        x_out[n_out] = x_low;
+        y_out[n_out] = y_low;
+        ++n_out;
+        --n_stack;
+        if (n_stack == 1)
+          break;
+      }
+    }
+    x_out[n_out] = x_stack[0];
+    y_out[n_out] = y_stack[0];
+    t.n = n_out + 1;
+    return t;
+  }
+};
+
 // Uncorrelated data at every tabulated incoming energy: tabular outgoing
 // energy densities (openmc.data.ContinuousTabular) and tabular cosine
 // densities (openmc.data.AngleDistribution, with uniform tables given as
 // two-point histograms), each on its own incoming energy grid. Without
 // cosine tables (n_angle_energy == 0) scattering is isotropic.
 struct UncorrelatedTable {
+  AnalyticEnergy analytic;     // used instead of the tables unless law is NONE
   const double* energy_energy; // incoming energies of the energy tables
   std::size_t n_energy_energy;
   TabularSet edist;
@@ -314,6 +449,8 @@ struct UncorrelatedTable {
     const std::size_t ne = max_pair_size(edist.offset, n_energy_energy);
     const std::size_t na =
       n_angle_energy > 0 ? max_pair_size(adist.offset, n_angle_energy) : 2;
+    if (analytic.law != AnalyticEnergy::NONE)
+      return AnalyticEnergy::workspace_size() + 3 * na;
     return 3 * ne + 3 * na;
   }
 
@@ -322,21 +459,32 @@ struct UncorrelatedTable {
   // doubles and must outlive the returned view.
   NDPP_HD Uncorrelated at(double Ein, double* work) const
   {
-    const std::size_t ne = max_pair_size(edist.offset, n_energy_energy);
     const std::size_t na =
       n_angle_energy > 0 ? max_pair_size(adist.offset, n_angle_energy) : 2;
+    const bool is_analytic = analytic.law != AnalyticEnergy::NONE;
+    const std::size_t ne =
+      is_analytic ? 0 : max_pair_size(edist.offset, n_energy_energy);
     double* ex = work;
     double* ep = ex + ne;
     double* e_scratch = ep + ne;
-    double* ax = e_scratch + ne;
+    double* ax =
+      is_analytic ? work + AnalyticEnergy::workspace_size() : e_scratch + ne;
     double* ap = ax + na;
     double* a_scratch = ap + na;
 
     Uncorrelated d;
-    const std::size_t i = energy_interval(energy_energy, n_energy_energy, Ein);
-    if (energy_histogram) {
+    if (is_analytic) {
+      // A distribution with no points marks a failed linearization
+      d.edist = analytic.linearize(Ein, work);
+      if (d.edist.n == 0)
+        return d;
+    } else if (energy_histogram) {
+      const std::size_t i =
+        energy_interval(energy_energy, n_energy_energy, Ein);
       d.edist = edist[i];
     } else {
+      const std::size_t i =
+        energy_interval(energy_energy, n_energy_energy, Ein);
       const Tabular lo = edist[i];
       const std::size_t n = interpolate_tabular_unit_base(lo, edist[i + 1],
         interpolation_factor(Ein, energy_energy[i], energy_energy[i + 1]), ex,

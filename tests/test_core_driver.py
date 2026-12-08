@@ -294,3 +294,95 @@ def test_thermal_runs_match_python_driver(case, fmt, order, monkeypatch,
             if isinstance(a[name], h5py.Dataset):
                 np.testing.assert_array_equal(a[name][()], b[name][()],
                                               err_msg=name)
+
+
+#===============================================================================
+# Analytic outgoing energy laws and fission reactions
+#===============================================================================
+
+def _analytic_laws():
+    T1 = openmc.data.Tabulated1D
+    E = np.array([1e5, 1e6, 2e7])
+    return {
+        'maxwell': openmc.data.MaxwellEnergy(
+            T1(E, [1.2e6, 1.3e6, 1.5e6]), -1e7),
+        'evaporation': openmc.data.Evaporation(
+            T1(E, [2e5, 4e5, 8e5]), 3e5),
+        'watt': openmc.data.WattEnergy(
+            T1(E, [9.8e5, 1e6, 1.1e6]), T1(E, [2.2e-6, 2.3e-6, 2.5e-6]),
+            -1e7)}
+
+
+@pytest.mark.parametrize('law', ['maxwell', 'evaporation', 'watt'])
+@pytest.mark.parametrize('isotropic', [True, False])
+def test_analytic_energy_matches_python(law, isotropic, monkeypatch):
+    """Analytic laws are linearized in C++ as in Python; the results differ
+    only by the last-bit differences of the exponential and error
+    functions."""
+    import ndpp.integrators as integrators
+    from ndpp.integrators import integrate
+
+    E = np.array([1e5, 1e6, 2e7])
+    angle = None if isotropic else openmc.data.AngleDistribution(
+        E, [openmc.stats.Tabular([-1., 0., 1.], [0.3, 0.5, 0.7],
+                                 'linear-linear')] * 3)
+    dist = openmc.data.UncorrelatedAngleEnergy(angle, _analytic_laws()[law])
+    table = compiled_table(dist)
+    assert table is not None and table.analytic
+    Eouts = np.array([1e-5, 1e3, 1e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7])
+    for Ein in np.geomspace(2e5, 2e7, 12):
+        for cm in (False, True):
+            for fmt in ('legendre', 'histogram'):
+                mus = None if fmt == 'legendre' else np.linspace(-1, 1, 5)
+                args = (Ein, dist, Eouts, fmt, cm, 10., 0., 0.0253, 0., mus,
+                        3, None)
+                got = integrate(*args)
+                monkeypatch.setattr(integrators, 'compiled_table',
+                                    lambda d: None)
+                ref = integrate(*args)
+                monkeypatch.undo()
+                np.testing.assert_allclose(got, ref, rtol=1e-13,
+                                           atol=1e-15 * np.abs(ref).max())
+
+
+def test_watt_chi_matches_do_chi():
+    """The synthetic Watt fission spectrum runs in C++."""
+    lib = CASES['mixed']()
+    groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
+    n = ndpp.Ndpp(lib.name, None, True, groups, 'legendre', 1, library=lib,
+                  num_threads=1)
+    rxn = lib.reactions[18]
+    awr = lib.atomic_weight_ratio
+    n_delayed = sum(p.emission_mode == 'delayed' for p in rxn.products)
+    table = chi_table(rxn, awr, n_delayed)
+    assert table is not None
+    for E in np.geomspace(1e-5, 2e7, 30):
+        ref = do_chi(E, awr, rxn, n, 0.0253, rxn.xs['294K'], n_delayed)
+        got = _core.evaluate_chi(
+            table, E, n.group_edges, False, 0, np.array([-1., 1.]), None,
+            None, awr, 0.0253, n.freegas_cutoff, freegas_uses_cxs(),
+            _FREEGAS_TOLERANCE)
+        np.testing.assert_allclose(got, ref, rtol=1e-13,
+                                   atol=1e-15 * np.abs(ref).max())
+
+
+@pytest.mark.slow
+def test_delayed_groups_counted_on_partial_fission():
+    """As in U-234, the total fission reaction (MT 18) may have no neutron
+    products while the partial reactions carry the delayed groups."""
+    import copy
+    lib = _tabular_fission(CASES['mixed']())
+    total = lib.reactions[18]
+    partial = copy.deepcopy(total)
+    partial.mt = 19
+    lib.reactions[19] = partial
+    total.products = [p for p in total.products if p.particle != 'neutron']
+    groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
+    n = ndpp.Ndpp(lib.name, None, True, groups, 'legendre', 1, library=lib,
+                  num_threads=1)
+    n._compute_chi(0.0253, '294K')
+    chi = n.chi['294K']
+    # Total, prompt and two delayed spectra, with delayed neutrons present
+    dense = chi[len(chi) // 2].toarray()
+    assert dense.shape[1] == 4
+    assert dense[:, 2:].sum() > 0.
