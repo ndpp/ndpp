@@ -464,3 +464,106 @@ def chi_table(rxn, awr, n_delayed):
         products.append((column, yield_) + converted)
     return _core.ChiTable(products, int(n_delayed), bool(rxn.center_of_mass),
                           float(rxn.q_reaction))
+
+
+def thermal_elastic(xs, dist):
+    """Convert one thermal elastic component to the C++ core.
+
+    Parameters
+    ----------
+    xs : openmc.data.Function1D
+        Cross section of the component
+    dist : openmc.data.AngleEnergy
+        Its distribution (see :func:`ndpp.evaluators.sab_elastic_parts`)
+
+    Returns
+    -------
+    ndpp._core.ThermalElastic or None
+        The component, or None if it has no C++ representation
+
+    """
+    # Imported here: evaluators imports this module
+    from .evaluators import _IE_POINTS, _IE_WEIGHTS
+
+    if isinstance(dist, openmc.data.CoherentElasticAE):
+        if not isinstance(xs, openmc.data.CoherentElastic):
+            return None
+        return _core.ThermalElastic.coherent(
+            np.ascontiguousarray(xs.bragg_edges, dtype=np.float64),
+            np.ascontiguousarray(xs.factors, dtype=np.float64))
+    elif isinstance(dist, openmc.data.IncoherentElasticAEDiscrete):
+        mu_out = np.asarray(dist.mu_out, dtype=np.float64)
+        if type(xs) is not openmc.data.Tabulated1D or mu_out.ndim != 2 or \
+                mu_out.shape[0] != len(xs.x):
+            return None
+        return _core.ThermalElastic.incoherent_discrete(
+            _tabulated1d(xs), np.ascontiguousarray(mu_out.ravel()),
+            mu_out.shape[1])
+    elif isinstance(dist, openmc.data.IncoherentElasticAE):
+        W = float(dist.debye_waller)
+        if type(xs) is openmc.data.Tabulated1D:
+            return _core.ThermalElastic.incoherent(
+                _tabulated1d(xs), 0., 0., W, _IE_POINTS, _IE_WEIGHTS)
+        elif isinstance(xs, openmc.data.IncoherentElastic):
+            return _core.ThermalElastic.incoherent(
+                None, float(xs.bound_xs), float(xs.debye_waller), W,
+                _IE_POINTS, _IE_WEIGHTS)
+    return None
+
+
+def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
+                  energy_max):
+    """Gather the thermal scattering data of one temperature for the C++
+    driver (:func:`ndpp._core.linearize_thermal`), which reproduces
+    :func:`ndpp.evaluators.do_sab`.
+
+    Parameters
+    ----------
+    inelastic_xs : openmc.data.Function1D
+        Inelastic cross section
+    inelastic_args : tuple
+        For discrete data, (outgoing energies, cosines, weights) as passed to
+        :func:`ndpp.evaluators._do_sab_inelastic`; for continuous data,
+        (tabulated energies, tables, nearest) as passed to
+        :func:`ndpp.evaluators.sab_table_results`
+    continuous : bool
+        Whether the inelastic data is continuous
+    elastic_parts : list of 2-tuple
+        (cross section, distribution) pairs of the elastic components
+    energy_max : float
+        Maximum energy of the thermal scattering table in eV
+
+    Returns
+    -------
+    ndpp._core.ThermalTable or None
+        The data, or None if some of it has no C++ representation
+
+    """
+    if type(inelastic_xs) is not openmc.data.Tabulated1D:
+        return None
+    elastic = [thermal_elastic(xs, dist) for xs, dist in elastic_parts]
+    if any(e is None for e in elastic):
+        return None
+    empty = np.zeros(0)
+    if continuous:
+        energy, tables, nearest = inelastic_args
+        tables = np.asarray(tables, dtype=np.float64)
+        if len(energy) < 2:
+            return None
+        return _core.ThermalTable(
+            _tabulated1d(inelastic_xs), True, empty, empty, empty, 1,
+            np.ascontiguousarray(energy, dtype=np.float64),
+            np.ascontiguousarray(tables.ravel()), bool(nearest), elastic,
+            float(energy_max))
+    Eout_data, mu_data, wgt = (np.asarray(a, dtype=np.float64)
+                               for a in inelastic_args)
+    if Eout_data.ndim != 2 or mu_data.ndim != 3 or \
+            Eout_data.shape[0] != len(inelastic_xs.x) or \
+            mu_data.shape[:2] != Eout_data.shape or \
+            len(wgt) != Eout_data.shape[1]:
+        return None
+    return _core.ThermalTable(
+        _tabulated1d(inelastic_xs), False,
+        np.ascontiguousarray(Eout_data.ravel()),
+        np.ascontiguousarray(mu_data.ravel()), np.ascontiguousarray(wgt),
+        mu_data.shape[2], empty, empty, False, elastic, float(energy_max))

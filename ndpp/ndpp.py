@@ -38,7 +38,8 @@ from .twobody_fgk import set_freegas_method
 from .sparsescatter import *
 from . import _core
 from . import evaluators as _evaluators
-from .tables import reaction_table, chi_table
+from .tables import reaction_table, chi_table, compiled_table, \
+    thermal_table
 from .twobody_fgk import freegas_uses_cxs
 from .integrators import _FREEGAS_TOLERANCE
 
@@ -718,11 +719,8 @@ class Ndpp(object):
                            self.scatter_format, False,
                            self.library.atomic_weight_ratio, 0., kT, 0.,
                            mu_bins, self.order, None) for E in energy]
-            if self.num_threads < 1:
-                tables = [_sab_table(a) for a in table_args]
-            else:
-                with _pool(self.num_threads) as p:
-                    tables = p.map(_sab_table, table_args)
+            tables = self._sab_tables(inelastic_dist, energy, kT, mu_bins,
+                                      table_args)
             nearest = (self.thermal_interpolation == 'nearest')
             inelastic_args = (energy, np.array(tables), nearest, inelastic_xs)
             inelastic_distribution = True
@@ -744,22 +742,24 @@ class Ndpp(object):
         inputs = [(Ein_grid[e: e + 2],) + linearize_args
                   for e in range(len(Ein_grid) - 1)]
 
-        # Run in serial or parallel mode
-        grid = [None] * len(inputs)
-        results = [None] * len(inputs)
-        if self.num_threads < 1:
-            for e, in_data in enumerate(inputs):
-                grid[e], results[e] = linearizer_wrapper(in_data)
-        else:
-            p = _pool(self.num_threads)
-            output = p.map(linearizer_wrapper, inputs)
-            p.close()
-            # output contains a 2-tuple for every parallelized bin;
-            # the first entry in the tuple is the energy grid, and the second
-            # is the results array. We need to separate and combine these
-            for e in range(len(inputs)):
-                grid[e] = output[e][0]
-                results[e] = output[e][1]
+        # Use the C++ driver when all of the data has a C++ representation
+        out = None
+        if _evaluators._linearizer is _evaluators.ADAPTIVE_LINEARIZER:
+            if inelastic_distribution:
+                thermal_args = inelastic_args[:3]
+            else:
+                thermal_args = (Eout_data, mu_data, wgt)
+            table = thermal_table(inelastic_xs, thermal_args,
+                                  inelastic_distribution, elastic_parts,
+                                  lib.energy_max)
+            if table is not None:
+                fmt = self.scatter_format
+                order = self.order if fmt == 'legendre' else 0
+                out = self._linearize_compiled(
+                    _core.linearize_thermal, table, inputs, fmt, order,
+                    mu_bins, None, None, lib.atomic_weight_ratio, kT, 0.)
+        grid, results = out if out is not None else \
+            self._linearize_python(inputs)
 
         # Now lets combine our grids together
         Ein_grid = np.concatenate(grid)
@@ -783,6 +783,53 @@ class Ndpp(object):
         self.elastic_energy[strT] = Ein_grid
         self.elastic[strT] = results
         self.elastic[strT] = SparseScatters(self.elastic[strT])
+
+    def _sab_tables(self, dist, energy, kT, mu_bins, table_args):
+        """Integrate continuous S(a,b) inelastic data at each tabulated
+        incoming energy, as :func:`ndpp.evaluators._sab_table` does.
+
+        The C++ core (:func:`ndpp._core.integrate_tables`) is used when the
+        distribution has a C++ table; otherwise the Python integration runs,
+        in a process pool if :attr:`num_threads` is positive.
+
+        Parameters
+        ----------
+        dist : openmc.data.IncoherentInelasticAE
+            Inelastic distribution
+        energy : numpy.ndarray of float
+            Tabulated incoming energies in eV
+        kT : float
+            Temperature of the moderator in eV
+        mu_bins : numpy.ndarray of float or None
+            Cosine bin boundaries for the histogram representation
+        table_args : list of tuple
+            Arguments of :func:`ndpp.evaluators._sab_table` for each energy
+
+        Returns
+        -------
+        list or numpy.ndarray of numpy.ndarray of float
+            Normalized results at each energy, indexed by [outgoing group,
+            order or angular bin]
+
+        """
+        table = compiled_table(dist)
+        if table is not None:
+            fmt = self.scatter_format
+            order = self.order if fmt == 'legendre' else 0
+            try:
+                return _core.integrate_tables(
+                    table, np.ascontiguousarray(energy, dtype=np.float64),
+                    False, 0., max(self.num_threads, 1),
+                    np.ascontiguousarray(self.group_edges, dtype=np.float64),
+                    fmt == 'legendre', order, mu_bins, None, None,
+                    self.library.atomic_weight_ratio, kT, 0.,
+                    freegas_uses_cxs(), _FREEGAS_TOLERANCE)
+            except (_core.DriverUnsupported, ValueError):
+                pass
+        if self.num_threads < 1:
+            return [_sab_table(a) for a in table_args]
+        with _pool(self.num_threads) as p:
+            return p.map(_sab_table, table_args)
 
     def _linearize(self, inputs, func_args, chi=False):
         """Tabulate a reaction product on adaptive incoming energy grids.
@@ -835,28 +882,90 @@ class Ndpp(object):
             order = self.order if fmt == 'legendre' else 0
             run = _core.linearize_reaction
         if table is not None:
-            # The initial grid is the union of the intervals' end points
-            Ein_grid = np.array([inp[0][0] for inp in inputs] +
-                                [inputs[-1][0][-1]], dtype=np.float64)
-            try:
-                energy, data = run(
-                    table, Ein_grid, self.tolerance,
-                    self.minimum_relative_threshold,
-                    max(self.num_threads, 1),
-                    np.ascontiguousarray(self.group_edges, dtype=np.float64),
-                    fmt == 'legendre', order, mu_bins, mus_grid, wgts, awr,
-                    kT, freegas_cutoff, freegas_uses_cxs(),
-                    _FREEGAS_TOLERANCE)
-            except (_core.DriverUnsupported, ValueError):
-                # The Python driver handles it (and reports any error)
-                pass
-            else:
-                results = np.empty(len(energy), dtype=object)
-                for k in range(len(energy)):
-                    results[k] = SparseScatter(
-                        data[k], self.minimum_relative_threshold, fmt)
-                return [energy], [results]
+            out = self._linearize_compiled(
+                run, table, inputs, fmt, order, mu_bins, mus_grid, wgts, awr,
+                kT, freegas_cutoff)
+            if out is not None:
+                return out
+        return self._linearize_python(inputs)
 
+    def _linearize_compiled(self, run, table, inputs, fmt, order, mu_bins,
+                            mus_grid, wgts, awr, kT, freegas_cutoff):
+        """Tabulate a table of the C++ driver on adaptive incoming energy
+        grids.
+
+        Parameters
+        ----------
+        run : callable
+            :func:`ndpp._core.linearize_reaction`, ``linearize_chi`` or
+            ``linearize_thermal``
+        table : object
+            The C++ table that `run` takes
+        inputs : list of tuple
+            Arguments of :func:`linearizer_wrapper` for each interval of the
+            initial grid; only the intervals are used
+        fmt : {'legendre', 'histogram'}
+            Representation of the angular dependence
+        order : int
+            Legendre order (ignored for histograms)
+        mu_bins : numpy.ndarray of float or None
+            Cosine bin boundaries for the histogram representation
+        mus_grid : numpy.ndarray of float or None
+            Cosines of the Legendre quadrature
+        wgts : numpy.ndarray of float or None
+            Weights of the Legendre quadrature
+        awr : float
+            Atomic weight ratio of the target
+        kT : float
+            Target temperature in eV
+        freegas_cutoff : float
+            Incoming energy in eV below which free-gas elastic scattering
+            is used
+
+        Returns
+        -------
+        2-tuple of list or None
+            The incoming energies and the SparseScatter results (each in a
+            one-item list, as :meth:`_linearize` returns them), or None if
+            the C++ driver cannot evaluate the data
+
+        """
+        # The initial grid is the union of the intervals' end points
+        Ein_grid = np.array([inp[0][0] for inp in inputs] +
+                            [inputs[-1][0][-1]], dtype=np.float64)
+        try:
+            energy, data = run(
+                table, Ein_grid, self.tolerance,
+                self.minimum_relative_threshold, max(self.num_threads, 1),
+                np.ascontiguousarray(self.group_edges, dtype=np.float64),
+                fmt == 'legendre', order, mu_bins, mus_grid, wgts, awr, kT,
+                freegas_cutoff, freegas_uses_cxs(), _FREEGAS_TOLERANCE)
+        except (_core.DriverUnsupported, ValueError):
+            # The Python driver handles it (and reports any error)
+            return None
+        results = np.empty(len(energy), dtype=object)
+        for k in range(len(energy)):
+            results[k] = SparseScatter(
+                data[k], self.minimum_relative_threshold, fmt)
+        return [energy], [results]
+
+    def _linearize_python(self, inputs):
+        """Run :func:`linearizer_wrapper` for each interval, in a process
+        pool if :attr:`num_threads` is positive.
+
+        Parameters
+        ----------
+        inputs : list of tuple
+            Arguments of :func:`linearizer_wrapper` for each interval
+
+        Returns
+        -------
+        list of numpy.ndarray of float
+            Incoming energies of each interval
+        list of numpy.ndarray of SparseScatter
+            Results at those energies
+
+        """
         grid = [None] * len(inputs)
         results = [None] * len(inputs)
         if self.num_threads < 1:

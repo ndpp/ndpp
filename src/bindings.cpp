@@ -28,6 +28,7 @@
 #include "freegas_sab.hpp"
 #include "reaction.hpp"
 #include "tables.hpp"
+#include "thermal.hpp"
 #include "twobody_tar.hpp"
 #include "unitbase.hpp"
 
@@ -1280,6 +1281,147 @@ private:
   ndpp::ChiTable c_ {};
 };
 
+// One elastic component of a thermal scattering table (see
+// ndpp::ThermalElastic); built with the static constructors
+class ThermalElastic {
+public:
+  // Bragg edges and cumulative structure factors
+  static ThermalElastic* coherent(
+    const Array1D& bragg_edges, const Array1D& factors)
+  {
+    auto* t = new ThermalElastic();
+    t->a_ = to_vector(bragg_edges);
+    t->b_ = to_vector(factors);
+    if (t->a_.size() != t->b_.size() || t->a_.empty())
+      throw std::invalid_argument("bragg_edges and factors must have the "
+                                  "same, non-zero length");
+    t->e_.kind = ndpp::ThermalElastic::COHERENT;
+    t->e_.bragg_edges = t->a_.data();
+    t->e_.factors = t->b_.data();
+    t->e_.n_bragg = static_cast<int>(t->a_.size());
+    return t;
+  }
+
+  // Equiprobable cosines (flattened, n_mu per tabulated energy of xs)
+  static ThermalElastic* incoherent_discrete(
+    const OwnedTabulated1D& xs, const Array1D& mu_out, int n_mu)
+  {
+    auto* t = new ThermalElastic();
+    t->xs_ = std::make_unique<OwnedTabulated1D>(xs);
+    t->a_ = to_vector(mu_out);
+    if (n_mu < 1 || xs.x.size() < 2 ||
+        t->a_.size() != xs.x.size() * static_cast<std::size_t>(n_mu))
+      throw std::invalid_argument("mu_out must hold n_mu cosines at each of "
+                                  "at least two cross section energies");
+    t->e_.kind = ndpp::ThermalElastic::INCOHERENT_DISCRETE;
+    t->e_.xs = t->xs_->view();
+    t->e_.mu_out = t->a_.data();
+    t->e_.n_mu = n_mu;
+    return t;
+  }
+
+  // The analytic distribution with Debye-Waller integral debye_waller; the
+  // cross section is tabulated (xs) or, when xs is None, the analytic one of
+  // openmc.data.IncoherentElastic(bound_xs, xs_debye_waller)
+  static ThermalElastic* incoherent(std::optional<OwnedTabulated1D> xs,
+    double bound_xs, double xs_debye_waller, double debye_waller,
+    const Array1D& gl_x, const Array1D& gl_w)
+  {
+    auto* t = new ThermalElastic();
+    t->e_.kind = ndpp::ThermalElastic::INCOHERENT;
+    if (xs) {
+      t->xs_ = std::make_unique<OwnedTabulated1D>(*xs);
+      t->e_.xs = t->xs_->view();
+    }
+    t->e_.xs_analytic = !xs;
+    t->e_.bound_xs = bound_xs;
+    t->e_.xs_debye_waller = xs_debye_waller;
+    t->e_.debye_waller = debye_waller;
+    t->a_ = to_vector(gl_x);
+    t->b_ = to_vector(gl_w);
+    if (t->a_.size() != t->b_.size() || t->a_.empty())
+      throw std::invalid_argument("gl_x and gl_w must have the same, "
+                                  "non-zero length");
+    t->e_.gl_x = t->a_.data();
+    t->e_.gl_w = t->b_.data();
+    t->e_.n_gl = static_cast<int>(t->a_.size());
+    return t;
+  }
+
+  ThermalElastic(const ThermalElastic&) = delete;
+  ThermalElastic& operator=(const ThermalElastic&) = delete;
+
+  const ndpp::ThermalElastic& view() const { return e_; }
+
+private:
+  ThermalElastic() = default;
+  std::unique_ptr<OwnedTabulated1D> xs_;
+  std::vector<double> a_;
+  std::vector<double> b_;
+  ndpp::ThermalElastic e_ {};
+};
+
+// The thermal scattering data of one temperature, for the C++ driver (see
+// ndpp::ThermalTable). Discrete inelastic data gives Eout_data (flattened
+// [incoming energy, outgoing energy]), mu_data (flattened [incoming energy,
+// outgoing energy, cosine]) and wgt; continuous data gives the tabulated
+// energies and the flattened [table, group, order or bin] results.
+class ThermalTable {
+public:
+  ThermalTable(const OwnedTabulated1D& inelastic_xs, bool continuous,
+    const Array1D& Eout_data, const Array1D& mu_data, const Array1D& wgt,
+    int n_mu, const Array1D& energy, const Array1D& tables, bool nearest,
+    nb::list elastic, double energy_max)
+    : xs_(inelastic_xs), a_(to_vector(Eout_data)), b_(to_vector(mu_data)),
+      c_(to_vector(wgt)), d_(to_vector(energy)), e_(to_vector(tables)),
+      elastic_(elastic)
+  {
+    t_.inelastic_xs = xs_.view();
+    t_.continuous = continuous;
+    const std::size_t ne = xs_.x.size();
+    if (continuous) {
+      if (d_.size() < 2 || e_.size() % d_.size() != 0)
+        throw std::invalid_argument("continuous data needs at least two "
+                                    "tables");
+      t_.energy = d_.data();
+      t_.tables = e_.data();
+      t_.n_table = static_cast<int>(d_.size());
+      t_.nearest = nearest;
+    } else {
+      const std::size_t n_eout = c_.size();
+      if (ne < 2 || n_eout == 0 || n_mu < 1 || a_.size() != ne * n_eout ||
+          b_.size() != a_.size() * static_cast<std::size_t>(n_mu))
+        throw std::invalid_argument("discrete data must be tabulated on the "
+                                    "cross section energies");
+      t_.Eout_data = a_.data();
+      t_.mu_data = b_.data();
+      t_.wgt = c_.data();
+      t_.n_eout = static_cast<int>(n_eout);
+      t_.n_mu = n_mu;
+    }
+    for (std::size_t c = 0; c < nb::len(elastic); ++c)
+      parts_.push_back(nb::cast<const ThermalElastic&>(elastic[c]).view());
+    t_.elastic = parts_.empty() ? nullptr : parts_.data();
+    t_.n_elastic = static_cast<int>(parts_.size());
+    t_.energy_max = energy_max;
+  }
+
+  ThermalTable(const ThermalTable&) = delete;
+  ThermalTable& operator=(const ThermalTable&) = delete;
+
+  const ndpp::ThermalTable& view() const { return t_; }
+
+  // Number of groups times angles in each continuous table
+  std::size_t table_size() const { return e_.size() / d_.size(); }
+
+private:
+  OwnedTabulated1D xs_;
+  std::vector<double> a_, b_, c_, d_, e_;
+  nb::list elastic_;
+  std::vector<ndpp::ThermalElastic> parts_;
+  ndpp::ThermalTable t_ {};
+};
+
 // Settings of a calculation, from the arrays given by Python
 struct OwnedSettings {
   ndpp::Settings s {};
@@ -1402,6 +1544,63 @@ nb::tuple linearize_table(const T& r, const Array1D& Ein_grid, double tolerance,
     R_out, [](void* p) noexcept { delete[] static_cast<double*>(p); });
   return nb::make_tuple(
     OutArray(E_out, {n}, e_owner), OutArray(R_out, {n, ng, na}, r_owner));
+}
+
+// Results of a distribution at each incoming energy, normalized so that the
+// P0 moments (or all bins) sum to one, as evaluators._sab_table does for the
+// tables of continuous S(a,b) data; computed in parallel. Returns an array
+// indexed by [energy, group, order or bin].
+OutArray integrate_tables(nb::handle distribution, const Array1D& energies,
+  bool center_of_mass, double q_value, int num_threads, const Array1D& Eouts,
+  bool legendre, int order, const OptArray1D& mus, const OptArray1D& mus_grid,
+  const OptArray2D& wgts, double awr, double kT, double freegas_cutoff,
+  bool freegas_exact, double freegas_tolerance)
+{
+  const ndpp::DistributionTable d = distribution_table(distribution);
+  OwnedSettings os(Eouts, legendre, order, mus, mus_grid, wgts, awr, kT,
+    freegas_cutoff, freegas_exact, freegas_tolerance);
+  const ndpp::Settings s = os.s;
+  const long ne = static_cast<long>(energies.shape(0));
+  const std::size_t n = static_cast<std::size_t>(s.n_groups() * s.n_angle());
+  const double* E = energies.data();
+  auto* out = new double[ne * n]();
+  nb::capsule owner(
+    out, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  std::vector<int> status(ne, ndpp::EVAL_OK);
+  {
+    nb::gil_scoped_release release;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(num_threads)
+#endif
+    {
+      std::vector<double> work(d.workspace_size(s));
+      std::vector<int> iwork(d.int_workspace_size() + 1);
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+      for (long e = 0; e < ne; ++e) {
+        double* r = out + e * n;
+        status[e] = d.integrate(
+          E[e], center_of_mass, q_value, s, work.data(), iwork.data(), r);
+        const double total =
+          s.legendre ? ndpp::pairwise_sum(r, s.n_groups(), s.n_angle())
+                     : ndpp::pairwise_sum(r, n);
+        if (total > 0.) {
+          for (std::size_t i = 0; i < n; ++i)
+            r[i] = r[i] / total;
+        }
+      }
+    }
+  }
+  (void)num_threads;
+  for (long e = 0; e < ne; ++e) {
+    if (status[e] != ndpp::EVAL_OK)
+      throw DriverUnsupported("the distribution needs the Python driver");
+  }
+  return OutArray(out,
+    {static_cast<std::size_t>(ne), static_cast<std::size_t>(s.n_groups()),
+      static_cast<std::size_t>(s.n_angle())},
+    owner);
 }
 
 } // namespace
@@ -1612,6 +1811,35 @@ NB_MODULE(_core, m)
     "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
     "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
     "freegas_tolerance"_a);
+
+  nb::class_<ThermalElastic>(m, "ThermalElastic")
+    .def_static("coherent", &ThermalElastic::coherent, "bragg_edges"_a,
+      "factors"_a, nb::rv_policy::take_ownership)
+    .def_static("incoherent_discrete", &ThermalElastic::incoherent_discrete,
+      "xs"_a, "mu_out"_a, "n_mu"_a, nb::rv_policy::take_ownership)
+    .def_static("incoherent", &ThermalElastic::incoherent, "xs"_a.none(),
+      "bound_xs"_a, "xs_debye_waller"_a, "debye_waller"_a, "gl_x"_a, "gl_w"_a,
+      nb::rv_policy::take_ownership);
+  nb::class_<ThermalTable>(m, "ThermalTable")
+    .def(nb::init<const OwnedTabulated1D&, bool, const Array1D&, const Array1D&,
+           const Array1D&, int, const Array1D&, const Array1D&, bool, nb::list,
+           double>(),
+      "inelastic_xs"_a, "continuous"_a, "Eout_data"_a, "mu_data"_a, "wgt"_a,
+      "n_mu"_a, "energy"_a, "tables"_a, "nearest"_a, "elastic"_a,
+      "energy_max"_a);
+  m.def("evaluate_thermal", &evaluate_table<ThermalTable>, "thermal"_a, "Ein"_a,
+    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
+    "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
+    "freegas_tolerance"_a);
+  m.def("linearize_thermal", &linearize_table<ThermalTable>, "thermal"_a,
+    "Ein_grid"_a, "tolerance"_a, "min_rel_threshold"_a, "num_threads"_a,
+    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "mus_grid"_a.none(),
+    "wgts"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a,
+    "freegas_tolerance"_a);
+  m.def("integrate_tables", &integrate_tables, "distribution"_a, "energies"_a,
+    "center_of_mass"_a, "q_value"_a, "num_threads"_a, "Eouts"_a, "legendre"_a,
+    "order"_a, "mus"_a.none(), "mus_grid"_a.none(), "wgts"_a.none(), "awr"_a,
+    "kT"_a, "freegas_cutoff"_a, "freegas_exact"_a, "freegas_tolerance"_a);
 
   nb::class_<NBodyTable>(m, "NBodyTable")
     .def(nb::init<double, double, double, int>(), "total_mass"_a, "awr"_a,

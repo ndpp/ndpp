@@ -12,10 +12,12 @@ import openmc.stats
 import ndpp
 import ndpp.ndpp
 from ndpp import _core
-from ndpp.evaluators import do_by_rxn, do_chi
+from ndpp.evaluators import (do_by_rxn, do_chi, do_sab, sab_elastic_parts,
+                             sab_table_results, _sab_table)
 from ndpp.integrators import _FREEGAS_TOLERANCE
 from ndpp.ndpp import initialize_quadrature
-from ndpp.tables import chi_table, reaction_table
+from ndpp.tables import (chi_table, compiled_table, reaction_table,
+                         thermal_table)
 from ndpp.twobody_fgk import freegas_uses_cxs
 from synthetic import CASES, GROUPS, save_results
 
@@ -114,8 +116,9 @@ def test_chi_matches_do_chi():
 def _process(lib, fmt, order, cpp, monkeypatch, path):
     groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
     if not cpp:
-        monkeypatch.setattr(ndpp.ndpp, 'reaction_table', lambda *a: None)
-        monkeypatch.setattr(ndpp.ndpp, 'chi_table', lambda *a: None)
+        for name in ('reaction_table', 'chi_table', 'thermal_table',
+                     'compiled_table'):
+            monkeypatch.setattr(ndpp.ndpp, name, lambda *a: None)
     n = ndpp.Ndpp(lib.name, None, True, groups, fmt, order, num_threads=2,
                   library=lib)
     n.process()
@@ -136,6 +139,157 @@ def test_adaptive_runs_match_python_driver(case, monkeypatch, tmp_path):
             as b:
         names = []
         a.visit(names.append)
+        for name in names:
+            if isinstance(a[name], h5py.Dataset):
+                np.testing.assert_array_equal(a[name][()], b[name][()],
+                                              err_msg=name)
+
+
+#===============================================================================
+# Thermal scattering
+#===============================================================================
+
+STR_T = '294K'
+
+
+def _thermal_inputs(lib, fmt, order):
+    """The arguments of do_sab for a synthetic discrete S(a,b) table, as
+    Ndpp._compute_thermal builds them, and the matching C++ table."""
+    groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
+    n = ndpp.Ndpp(lib.name, None, True, groups, fmt, order, library=lib,
+                  num_threads=1)
+    mu_bins = None if fmt == 'legendre' else \
+        np.linspace(-1, 1, n.num_angle + 1)
+    parts = sab_elastic_parts(lib.elastic.xs[STR_T],
+                              lib.elastic.distribution[STR_T])
+    elastic_args = (n.num_groups, n.num_angle, fmt, n.group_edges, parts,
+                    mu_bins, lib.energy_max)
+    dist = lib.inelastic.distribution[STR_T]
+    xs = lib.inelastic.xs[STR_T]
+    mu_data = np.asarray(dist.mu_out)
+    Eout_data = np.asarray(dist.energy_out)
+    wgt = np.ones(mu_data.shape[1])
+    wgt[[0, 1, -2, -1]] = [0.1, 0.4, 0.4, 0.1]
+    wgt /= np.sum(wgt) * mu_data.shape[2]
+    inelastic_args = (n.num_groups, n.num_angle, fmt, n.group_edges,
+                      Eout_data, mu_data, mu_bins, wgt, xs)
+    table = thermal_table(xs, (Eout_data, mu_data, wgt), False, parts,
+                          lib.energy_max)
+    return n, mu_bins, elastic_args, inelastic_args, table
+
+
+def _evaluate_thermal(table, n, E, fmt, order, mu_bins):
+    return _core.evaluate_thermal(
+        table, E, n.group_edges, fmt == 'legendre',
+        order if fmt == 'legendre' else 0, mu_bins, None, None, 11.9, 0.0253,
+        0., freegas_uses_cxs(), _FREEGAS_TOLERANCE)
+
+
+def _thermal_energies(lib):
+    xs = lib.inelastic.xs[STR_T]
+    # Tabulated points (the first one included), group edges, and between
+    return np.unique(np.concatenate((
+        xs.x, GROUPS[GROUPS <= 5.], np.geomspace(1e-5, 5., 60))))
+
+
+@pytest.mark.parametrize('coherent', [True, False])
+@pytest.mark.parametrize('fmt,order', [('legendre', 3), ('histogram', 4)])
+def test_thermal_matches_do_sab(coherent, fmt, order):
+    lib = CASES['thermal_coherent' if coherent else 'thermal_incoherent']()
+    n, mu_bins, elastic_args, inelastic_args, table = \
+        _thermal_inputs(lib, fmt, order)
+    assert table is not None
+    for E in _thermal_energies(lib):
+        ref = do_sab(E, elastic_args, inelastic_args, False)
+        got = _evaluate_thermal(table, n, E, fmt, order, mu_bins)
+        np.testing.assert_array_equal(got, ref, err_msg=f'E = {E!r}')
+
+
+@pytest.mark.parametrize('tabulated_xs', [True, False])
+@pytest.mark.parametrize('fmt,order', [('legendre', 3), ('histogram', 4)])
+def test_thermal_analytic_incoherent_elastic(tabulated_xs, fmt, order):
+    # NumPy's exponential differs from the C library's in the last bit; the
+    # cosine bins difference two exponentials near one at low energies,
+    # which magnifies that by about 1 / (2 E W)
+    lib = CASES['thermal_incoherent']()
+    W = 2.5
+    xs = openmc.data.IncoherentElastic(20., W)
+    if tabulated_xs:
+        E = np.geomspace(1e-5, 4., 40)
+        xs = openmc.data.Tabulated1D(E, xs(E))
+    lib.elastic = openmc.data.ThermalScatteringReaction(
+        {STR_T: xs}, {STR_T: openmc.data.IncoherentElasticAE(W)})
+    n, mu_bins, elastic_args, inelastic_args, table = \
+        _thermal_inputs(lib, fmt, order)
+    assert table is not None
+    for E in _thermal_energies(lib):
+        ref = do_sab(E, elastic_args, inelastic_args, False)
+        got = _evaluate_thermal(table, n, E, fmt, order, mu_bins)
+        np.testing.assert_allclose(got, ref, rtol=1e-10, atol=1e-300,
+                                   err_msg=f'E = {E!r}')
+
+
+def _continuous_sab():
+    """Continuous (correlated) S(a,b) inelastic data with discrete cosines
+    at a few incoming energies."""
+    rng = np.random.default_rng(5)
+    energy = np.array([1e-5, 1e-3, 0.05, 1., 4.])
+    energy_out, mu = [], []
+    for e in energy:
+        m = int(rng.integers(4, 9))
+        x = np.sort(rng.uniform(0., 3. * e + 0.1, m))
+        energy_out.append(openmc.stats.Tabular(x, rng.uniform(0.1, 1., m),
+                                               'linear-linear'))
+        mu.append([openmc.stats.Discrete(np.sort(rng.uniform(-1., 1., 4)),
+                                         np.full(4, 0.25))
+                   for _ in range(m)])
+    return openmc.data.IncoherentInelasticAE([len(energy)], [2], energy,
+                                             energy_out, mu)
+
+
+@pytest.mark.parametrize('fmt,order', [('legendre', 3), ('histogram', 4)])
+def test_thermal_continuous_tables(fmt, order):
+    dist = _continuous_sab()
+    Eouts = np.ascontiguousarray(GROUPS, dtype=np.float64)
+    mu_bins = None if fmt == 'legendre' else np.linspace(-1, 1, order + 1)
+    kT = 0.0253
+    table = compiled_table(dist)
+    assert table is not None
+    got = _core.integrate_tables(
+        table, dist.energy, False, 0., 2, Eouts, fmt == 'legendre',
+        order if fmt == 'legendre' else 0, mu_bins, None, None, 11.9, kT, 0.,
+        freegas_uses_cxs(), _FREEGAS_TOLERANCE)
+    ref = np.array([_sab_table((E, dist, Eouts, fmt, False, 11.9, 0., kT, 0.,
+                                mu_bins, order, None)) for E in dist.energy])
+    np.testing.assert_array_equal(got, ref)
+
+    # Results between the tables, nearest and interpolated
+    xs = openmc.data.Tabulated1D([1e-5, 4.], [5., 3.])
+    for nearest in (True, False):
+        t = thermal_table(xs, (dist.energy, ref, nearest), True, [], 4.)
+        for E in np.geomspace(5e-6, 5., 50):
+            want = sab_table_results(E, dist.energy, ref, nearest, xs)
+            out = _core.evaluate_thermal(
+                t, E, Eouts, fmt == 'legendre',
+                order if fmt == 'legendre' else 0, mu_bins, None, None, 11.9,
+                kT, 0., freegas_uses_cxs(), _FREEGAS_TOLERANCE)
+            np.testing.assert_array_equal(out, want)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('case', ['thermal_coherent', 'thermal_incoherent'])
+@pytest.mark.parametrize('fmt,order', [('legendre', 3), ('histogram', 4)])
+def test_thermal_runs_match_python_driver(case, fmt, order, monkeypatch,
+                                          tmp_path):
+    import h5py
+    lib = CASES[case]()
+    _process(lib, fmt, order, True, monkeypatch, tmp_path / 'cpp.h5')
+    _process(lib, fmt, order, False, monkeypatch, tmp_path / 'py.h5')
+    with h5py.File(tmp_path / 'cpp.h5') as a, h5py.File(tmp_path / 'py.h5') \
+            as b:
+        names = []
+        a.visit(names.append)
+        assert names
         for name in names:
             if isinstance(a[name], h5py.Dataset):
                 np.testing.assert_array_equal(a[name][()], b[name][()],
