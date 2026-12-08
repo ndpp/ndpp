@@ -1237,8 +1237,8 @@ class Ndpp(object):
         thresholds = []
 
         n_delayed = 0
-        first_rxn = True
-        for r in _FISSION_MTS.intersection(set(self.library.reactions)):
+        fission_mts = _FISSION_MTS.intersection(self.library.reactions)
+        for r in sorted(fission_mts):
             rxn = self.library.reactions[r]
             # Store the reaction and create new lists to traverse for the
             # products, distributions, and applicability indices
@@ -1246,16 +1246,13 @@ class Ndpp(object):
             xs_funcs.append(rxn.xs[strT])
             thresholds.append(rxn.xs[strT].x[0])
 
-            # Look in all the products for distributions of interest so we can
-            # count the number of delayed precursor groups
-            if first_rxn:
-                # We only do this for the first reaction type since all will be
-                # the same
-                for p in (rxn.derived_products + rxn.products):
-                    if (p.particle == 'neutron' and
-                            p.emission_mode == 'delayed'):
-                        n_delayed += 1
-                first_rxn = False
+            # Count the delayed precursor groups. Every reaction with delayed
+            # neutrons has the same groups, but not every fission reaction
+            # has them (e.g., U-234's MT 18 has no neutron products, while
+            # its partial reactions do), so use the largest count
+            n_delayed = max(n_delayed, sum(
+                1 for p in rxn.derived_products + rxn.products
+                if p.particle == 'neutron' and p.emission_mode == 'delayed'))
 
         # If we found no fission data, dont waste time with the rest
         if not rxns:

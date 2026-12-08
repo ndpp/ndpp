@@ -93,3 +93,37 @@ def test_inelastic_excludes_multiplicity():
     assert np.abs(nu1 - plain1).max() < 1e-6 * scale
     # ...while the nu matrix does count the second neutron
     assert np.abs(nu2[i2][above] - nu1[i1][above]).max() > 1e-3 * scale
+
+
+@pytest.mark.slow
+def test_delayed_groups_counted_on_partial_fission():
+    # As in U-234, U-236 and U-240: the total fission reaction (MT 18) has
+    # no neutron products, while the partial reactions carry the delayed
+    # groups; the delayed groups must still be counted
+    import copy
+    from synthetic import T1
+    library = CASES['mixed']()
+    total = library.reactions[18]
+    for lam in (0.0133, 0.0327):
+        p = openmc.data.Product('neutron')
+        p.emission_mode = 'delayed'
+        p.decay_rate = lam
+        p.yield_ = T1([1e-5, 2e7], [0.01, 0.012])
+        p.distribution = copy.deepcopy(total.products[0].distribution)
+        total.products.append(p)
+    partial = copy.deepcopy(total)
+    partial.mt = 19
+    library.reactions[19] = partial
+    total.products = [p for p in total.products if p.particle != 'neutron']
+    n_delayed = sum(p.emission_mode == 'delayed' for p in partial.products)
+    assert n_delayed > 0
+
+    groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
+    n = ndpp.Ndpp(library.name, None, True, groups, SCATTER_FORMAT, ORDER,
+                  num_threads=0, library=library)
+    n._compute_chi(0.0253, '294K')
+    assert n.num_delayed_groups == n_delayed
+    dense = np.array([m.toarray() for m in n.chi['294K']])
+    assert dense.shape[2] == 2 + n_delayed
+    # (the first energy is the shared threshold, where nothing is open)
+    assert np.all(dense[1:, :, 2:].sum(axis=1) > 0.)
