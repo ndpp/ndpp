@@ -18,8 +18,9 @@ integration kernels are a header-only C++ library in ``ndpp/core``, written
 so that it can later be compiled for GPUs (plain data structs, templates
 instead of virtual functions, no allocation or exceptions in the kernels).
 A nanobind_ extension module, ``ndpp._core`` (``src/bindings.cpp``), exposes
-it to Python, and the build uses CMake through scikit-build-core. The original Fortran implementation is
-kept in ``legacy/`` for reference.
+it to Python, and the build uses CMake through scikit-build-core. The
+original Fortran implementation is in the git history (the ``develop``
+branch, and this branch before its removal).
 
 ------------
 Installation
