@@ -14,8 +14,8 @@ Michigan.
 
 This branch is being modernized: NDPP is now a Python package (``ndpp/``)
 that reads nuclear data through OpenMC's data API (``openmc.data``), with
-compiled integration kernels. The original Fortran implementation is kept in
-``legacy/`` for reference.
+compiled integration kernels. The original Fortran implementation is in the
+git history (the ``develop`` branch, and this branch before its removal).
 
 ------------
 Installation

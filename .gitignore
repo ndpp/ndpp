@@ -7,9 +7,6 @@
 # Compiler python objects
 *.pyc
 
-# ndpp executable
-legacy/src/ndpp
-
 # emacs/geany/gedit backups
 *~
 
@@ -19,22 +16,8 @@ legacy/src/ndpp
 # Documentation builds
 docs/build
 
-# xml-fortran reader
-legacy/src/xml-fortran/xmlreader
-
-# Modules built from XML templates
-legacy/src/templates/*.f90
-
 # Sage pre-processed .py files
 jacobian*.py
-
-# Example output files
-legacy/examples/basic/1002.82c.g1
-
-legacy/examples/basic/ndpp_lib.xml
-
-legacy/examples/full/*.g2
-legacy/examples/full/ndpp_lib.xml
 
 ndpp.sublime-workspace
 
