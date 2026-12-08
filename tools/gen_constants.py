@@ -1,7 +1,7 @@
 """Generate ndpp/core/constants_data.hpp: quadrature nodes and weights and
 special-function coefficients for the C++ core, written as hexadecimal
 floating-point literals so they are bit-for-bit the values NumPy and SciPy
-produce (and the Cython kernels used).
+produce (and the earlier Cython kernels used).
 
 Run from the repository root:  python tools/gen_constants.py
 """

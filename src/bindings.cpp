@@ -1,0 +1,698 @@
+// Python bindings of the NDPP C++ core (module ndpp._core).
+//
+// The core (ndpp/core/*.hpp) works on plain structs of non-owning pointers so
+// that its kernels can later run on a GPU. Each class bound here owns copies
+// of the arrays its core struct points into, so the pointers stay valid for
+// the lifetime of the Python object. Conversion from openmc.data and
+// openmc.stats objects to these arrays is done on the Python side (see the
+// modules ndpp.uncorrelated, ndpp.correlated, and so on), keeping this file
+// free of any knowledge of OpenMC's Python classes.
+
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/vector.h>
+
+#include "distributions.hpp"
+#include "energyangle.hpp"
+#include "freegas.hpp"
+#include "freegas_sab.hpp"
+#include "twobody_tar.hpp"
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace {
+
+//==============================================================================
+// Array helpers
+//==============================================================================
+
+// A read-only, C-contiguous 1D or 2D NumPy array of doubles (or integers)
+using Array1D = nb::ndarray<const double, nb::ndim<1>, nb::c_contig,
+  nb::device::cpu>;
+using Array2D = nb::ndarray<const double, nb::ndim<2>, nb::c_contig,
+  nb::device::cpu>;
+using IntArray1D = nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig,
+  nb::device::cpu>;
+
+// A NumPy array that owns its data
+using OutArray = nb::ndarray<nb::numpy, double>;
+
+// Copy a 1D array into a vector
+std::vector<double> to_vector(const Array1D& a)
+{
+  return std::vector<double>(a.data(), a.data() + a.shape(0));
+}
+
+std::vector<long> to_long_vector(const IntArray1D& a)
+{
+  return std::vector<long>(a.data(), a.data() + a.shape(0));
+}
+
+// Allocate a zero-filled 2D NumPy array, owned by Python
+OutArray zeros(std::size_t rows, std::size_t cols)
+{
+  auto* data = new double[rows * cols]();
+  nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  return OutArray(data, {rows, cols}, owner);
+}
+
+// Allocate a zero-filled 1D NumPy array, owned by Python
+OutArray zeros(std::size_t n)
+{
+  auto* data = new double[n]();
+  nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  return OutArray(data, {n}, owner);
+}
+
+// Pointer to the data of an array, or nullptr if it is empty (the core
+// expects nullptr for empty inputs)
+const double* ptr_or_null(const Array1D& a)
+{
+  return a.shape(0) > 0 ? a.data() : nullptr;
+}
+
+const double* ptr_or_null(const Array2D& a)
+{
+  return (a.shape(0) > 0 && a.shape(1) > 0) ? a.data() : nullptr;
+}
+
+int n_edges_checked(const Array1D& Eouts)
+{
+  if (Eouts.shape(0) < 2)
+    throw std::invalid_argument("at least two outgoing energy edges needed");
+  return static_cast<int>(Eouts.shape(0));
+}
+
+//==============================================================================
+// Owned tabular data
+//==============================================================================
+
+// Storage for an ndpp::Tabular
+struct OwnedTabular {
+  std::vector<double> x;
+  std::vector<double> p;
+  int interpolation;
+
+  OwnedTabular(const Array1D& x_, const Array1D& p_, int interp)
+    : x(to_vector(x_)), p(to_vector(p_)), interpolation(interp)
+  {
+    if (x.size() != p.size() || x.empty())
+      throw std::invalid_argument("tabular x and p must have the same, "
+                                  "non-zero length");
+  }
+
+  ndpp::Tabular view() const
+  {
+    return {x.data(), p.data(), x.size(), interpolation};
+  }
+};
+
+// Storage for an ndpp::Tabulated1D
+struct OwnedTabulated1D {
+  std::vector<double> x;
+  std::vector<double> y;
+  std::vector<long> breakpoints;
+  std::vector<long> interpolation;
+
+  OwnedTabulated1D(const Array1D& x_, const Array1D& y_,
+    const IntArray1D& breakpoints_, const IntArray1D& interpolation_)
+    : x(to_vector(x_)), y(to_vector(y_)),
+      breakpoints(to_long_vector(breakpoints_)),
+      interpolation(to_long_vector(interpolation_))
+  {
+    if (x.size() != y.size() || x.empty())
+      throw std::invalid_argument("tabulated x and y must have the same, "
+                                  "non-zero length");
+    if (breakpoints.size() != interpolation.size() || breakpoints.empty())
+      throw std::invalid_argument("breakpoints and interpolation must have "
+                                  "the same, non-zero length");
+  }
+
+  ndpp::Tabulated1D view() const
+  {
+    return {x.data(), y.data(), x.size(), breakpoints.data(),
+      interpolation.data(), breakpoints.size()};
+  }
+};
+
+//==============================================================================
+// Center-of-mass integration shared by the continuous distributions
+//==============================================================================
+
+template<class D>
+OutArray cm_legendre(const D& d, double Ein, const Array1D& Eouts, double awr,
+  int order)
+{
+  if (order < 0)
+    throw std::invalid_argument("order must be non-negative");
+  int n = n_edges_checked(Eouts);
+  auto out = zeros(n - 1, order + 1);
+  std::vector<double> y(order + 1);
+  ndpp::integrate_cm_legendre(
+    d, Ein, Eouts.data(), n, awr, order, out.data(), y.data());
+  return out;
+}
+
+template<class D>
+OutArray cm_histogram(const D& d, double Ein, const Array1D& Eouts, double awr,
+  const Array1D& mus)
+{
+  int n = n_edges_checked(Eouts);
+  int n_mus = static_cast<int>(mus.shape(0));
+  if (n_mus < 2)
+    throw std::invalid_argument("at least two cosine bin edges needed");
+  auto out = zeros(n - 1, n_mus - 1);
+  std::vector<double> y(n_mus - 1);
+  ndpp::integrate_cm_histogram(d, Ein, Eouts.data(), n, awr, mus.data(),
+    n_mus, out.data(), y.data());
+  return out;
+}
+
+//==============================================================================
+// Uncorrelated angle-energy distribution
+//==============================================================================
+
+class Uncorrelated {
+public:
+  Uncorrelated(const Array1D& ax, const Array1D& ap, int a_interp,
+    const Array1D& ex, const Array1D& ep, int e_interp)
+    : adist_(ax, ap, a_interp), edist_(ex, ep, e_interp)
+  {
+    d_.adist = adist_.view();
+    d_.edist = edist_.view();
+    d_.Eout_min = edist_.x.front();
+    d_.Eout_max = edist_.x.back();
+  }
+
+  double eval(double mu, double Eout) const { return d_.eval(mu, Eout); }
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, double awr, int order) const
+  {
+    return cm_legendre(d_, Ein, Eouts, awr, order);
+  }
+
+  OutArray integrate_cm_histogram(double Ein, const Array1D& Eouts,
+    double awr, const Array1D& mus) const
+  {
+    return cm_histogram(d_, Ein, Eouts, awr, mus);
+  }
+
+  OutArray integrate_lab_legendre(const Array1D& Eouts, int order,
+    const Array1D& mus_grid, const Array2D& wgts) const
+  {
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    std::vector<double> moments(order + 1);
+    d_.angle_moments(ptr_or_null(mus_grid),
+      static_cast<int>(mus_grid.shape(0)), ptr_or_null(wgts), order + 1,
+      moments.data());
+    d_.integrate_lab(Eouts.data(), n, moments.data(), order + 1, out.data());
+    return out;
+  }
+
+  OutArray integrate_lab_histogram(
+    const Array1D& Eouts, const Array1D& mus) const
+  {
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> bins(n_mus - 1);
+    d_.angle_bins(ptr_or_null(mus), n_mus, bins.data());
+    d_.integrate_lab(Eouts.data(), n, bins.data(), n_mus - 1, out.data());
+    return out;
+  }
+
+private:
+  OwnedTabular adist_;
+  OwnedTabular edist_;
+  ndpp::Uncorrelated d_ {};
+};
+
+//==============================================================================
+// Kalbach-Mann distribution
+//==============================================================================
+
+class KalbachMann {
+public:
+  KalbachMann(const Array1D& slope_x, const Array1D& slope_y,
+    const IntArray1D& breakpoints, const IntArray1D& interpolation,
+    const Array1D& precompound, const Array1D& ex, const Array1D& ep,
+    int e_interp)
+    : slope_(slope_x, slope_y, breakpoints, interpolation),
+      precompound_(to_vector(precompound)), edist_(ex, ep, e_interp)
+  {
+    if (precompound_.size() != slope_.x.size())
+      throw std::invalid_argument("the precompound factor must share the "
+                                  "slope's outgoing energy grid");
+    d_.slope = slope_.view();
+    d_.precompound = precompound_.data();
+    d_.edist = edist_.view();
+    d_.Eout_min = edist_.x.front();
+    d_.Eout_max = edist_.x.back();
+  }
+
+  double eval(double mu, double Eout) const { return d_.eval(mu, Eout); }
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, double awr, int order) const
+  {
+    return cm_legendre(d_, Ein, Eouts, awr, order);
+  }
+
+  OutArray integrate_cm_histogram(double Ein, const Array1D& Eouts,
+    double awr, const Array1D& mus) const
+  {
+    return cm_histogram(d_, Ein, Eouts, awr, mus);
+  }
+
+private:
+  OwnedTabulated1D slope_;
+  std::vector<double> precompound_;
+  OwnedTabular edist_;
+  ndpp::KalbachMann d_ {};
+};
+
+//==============================================================================
+// Correlated angle-energy distribution
+//==============================================================================
+
+class Correlated {
+public:
+  // The angular distributions are given padded to a common length:
+  // adists_x and adists_p have shape (n_adists, max_points), and dims holds
+  // the number of points actually used by each
+  Correlated(const Array2D& adists_x, const Array2D& adists_p,
+    const std::vector<int>& types, const std::vector<int>& interps,
+    const std::vector<int>& dims, const Array1D& ex, const Array1D& ep,
+    int e_interp)
+    : ax_(adists_x.data(), adists_x.data() + adists_x.size()),
+      ap_(adists_p.data(), adists_p.data() + adists_p.size()), types_(types),
+      interps_(interps), dims_(dims), edist_(ex, ep, e_interp)
+  {
+    std::size_t n = adists_x.shape(0);
+    if (adists_p.shape(0) != n || adists_p.shape(1) != adists_x.shape(1) ||
+        types_.size() != n || interps_.size() != n || dims_.size() != n)
+      throw std::invalid_argument("inconsistent angular distribution shapes");
+    if (n != edist_.x.size())
+      throw std::invalid_argument("one angular distribution is needed per "
+                                  "tabulated outgoing energy");
+    d_.n_adists = n;
+    d_.max_points = adists_x.shape(1);
+    d_.adists_x = ax_.data();
+    d_.adists_p = ap_.data();
+    d_.adists_type = types_.data();
+    d_.adists_interp = interps_.data();
+    d_.adists_dim = dims_.data();
+    d_.edist = edist_.view();
+    d_.Eout_min = edist_.x.front();
+    d_.Eout_max = edist_.x.back();
+  }
+
+  double eval(double mu, double Eout) const { return d_.eval(mu, Eout); }
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, double awr, int order) const
+  {
+    return cm_legendre(d_, Ein, Eouts, awr, order);
+  }
+
+  OutArray integrate_cm_histogram(double Ein, const Array1D& Eouts,
+    double awr, const Array1D& mus) const
+  {
+    return cm_histogram(d_, Ein, Eouts, awr, mus);
+  }
+
+  OutArray integrate_lab_legendre(const Array1D& Eouts, int order,
+    const Array1D& mus_grid, const Array2D& wgts) const
+  {
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    std::vector<double> moments(d_.n_adists * (order + 1));
+    d_.adist_moments(ptr_or_null(mus_grid),
+      static_cast<int>(mus_grid.shape(0)), ptr_or_null(wgts), order + 1,
+      moments.data());
+    d_.integrate_pieces(
+      Eouts.data(), n, moments.data(), order + 1, out.data());
+    return out;
+  }
+
+  OutArray integrate_lab_histogram(
+    const Array1D& Eouts, const Array1D& mus) const
+  {
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> bins(d_.n_adists * (n_mus - 1));
+    d_.adist_bins(ptr_or_null(mus), n_mus, bins.data());
+    d_.integrate_pieces(Eouts.data(), n, bins.data(), n_mus - 1, out.data());
+    return out;
+  }
+
+private:
+  std::vector<double> ax_;
+  std::vector<double> ap_;
+  std::vector<int> types_;
+  std::vector<int> interps_;
+  std::vector<int> dims_;
+  OwnedTabular edist_;
+  ndpp::Correlated d_ {};
+};
+
+//==============================================================================
+// N-body phase space distribution
+//==============================================================================
+
+class NBody {
+public:
+  // The parameters at one incoming energy are computed on the Python side
+  // (see ndpp.nbody.NBody)
+  NBody(double Emax, double Estar, double C, double exponent)
+  {
+    d_.Emax = Emax;
+    d_.Estar = Estar;
+    d_.C = C;
+    d_.exponent = exponent;
+    d_.Eout_min = 0.;
+    d_.Eout_max = Emax;
+  }
+
+  double Emax() const { return d_.Emax; }
+  double Estar() const { return d_.Estar; }
+  double C() const { return d_.C; }
+  double exponent() const { return d_.exponent; }
+
+  double eval(double mu, double Eout) const { return d_.eval(mu, Eout); }
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, double awr, int order) const
+  {
+    return cm_legendre(d_, Ein, Eouts, awr, order);
+  }
+
+  OutArray integrate_cm_histogram(double Ein, const Array1D& Eouts,
+    double awr, const Array1D& mus) const
+  {
+    return cm_histogram(d_, Ein, Eouts, awr, mus);
+  }
+
+  OutArray integrate_lab_legendre(const Array1D& Eouts, int order) const
+  {
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    std::vector<double> grid(order + 1);
+    d_.integrate_lab(
+      Eouts.data(), n, nullptr, 0, order + 1, out.data(), grid.data());
+    return out;
+  }
+
+  OutArray integrate_lab_histogram(
+    const Array1D& Eouts, const Array1D& mus) const
+  {
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> grid(n_mus - 1);
+    d_.integrate_lab(Eouts.data(), n, ptr_or_null(mus), n_mus, n_mus - 1,
+      out.data(), grid.data());
+    return out;
+  }
+
+private:
+  ndpp::NBody d_ {};
+};
+
+//==============================================================================
+// Two-body scattering, target at rest
+//==============================================================================
+
+class TwoBodyTAR {
+public:
+  TwoBodyTAR(const Array1D& ax, const Array1D& ap, int a_interp, double R,
+    double awr)
+    : adist_(ax, ap, a_interp)
+  {
+    d_.adist = adist_.view();
+    d_.R = R;
+    d_.awr = awr;
+  }
+
+  double to_lab(double w) const { return d_.to_lab(w); }
+
+  OutArray integrate_cm_legendre(
+    double Ein, const Array1D& Eouts, int order) const
+  {
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    d_.integrate_legendre(Ein, Eouts.data(), n, order, out.data());
+    return out;
+  }
+
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, const Array1D& mus) const
+  {
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> points(ndpp::TwoBodyTAR::max_points(n_mus));
+    d_.integrate_histogram(Ein, Eouts.data(), n, ptr_or_null(mus), n_mus,
+      out.data(), points.data());
+    return out;
+  }
+
+private:
+  OwnedTabular adist_;
+  ndpp::TwoBodyTAR d_ {};
+};
+
+//==============================================================================
+// Two-body scattering, free-gas target (Sanchez kernel, 'doppler' option)
+//==============================================================================
+
+class TwoBodyFGK {
+public:
+  TwoBodyFGK(const Array1D& ax, const Array1D& ap, int a_interp,
+    const Array1D& xs_x, const Array1D& xs_y, const IntArray1D& breakpoints,
+    const IntArray1D& interpolation, bool constant_xs, double Ein, double awr,
+    double kT, double Eout_first, double Eout_last)
+    : adist_(ax, ap, a_interp), xs_(xs_x, xs_y, breakpoints, interpolation)
+  {
+    auto& k = d_.kernel;
+    k.adist = adist_.view();
+    k.xs = xs_.view();
+    k.constant_xs = constant_xs;
+    k.beta = (awr + 1.) / awr;
+    k.half_beta_2 = 0.25 * k.beta * k.beta;
+    k.alpha = awr / kT;
+    k.awr = awr;
+    k.kT = kT;
+    d_.Ein = Ein;
+    int status = d_.set_range(Eout_first, Eout_last);
+    if (status != 0)
+      throw std::runtime_error("Could not bound the free-gas kernel at Ein = " +
+                               std::to_string(Ein) + " eV (status " +
+                               std::to_string(status) + ")");
+  }
+
+  double Eout_min() const { return d_.Eout_min; }
+  double Eout_max() const { return d_.Eout_max; }
+
+  OutArray kernel(const Array1D& mus, double Eout) const
+  {
+    std::size_t n = mus.shape(0);
+    auto out = zeros(n);
+    d_.kernel.er_integral(
+      ptr_or_null(mus), static_cast<int>(n), Eout, d_.Ein, out.data());
+    return out;
+  }
+
+  OutArray integrate_cm_legendre(double Ein, const Array1D& Eouts, int order,
+    const Array1D& mus_grid, const Array2D& wgts) const
+  {
+    (void)Ein;
+    int n = n_edges_checked(Eouts);
+    auto out = zeros(n - 1, order + 1);
+    std::vector<double> fmu(mus_grid.shape(0));
+    std::vector<double> grid(order + 1);
+    d_.integrate_legendre(Eouts.data(), n, order, ptr_or_null(mus_grid),
+      static_cast<int>(mus_grid.shape(0)), ptr_or_null(wgts), out.data(),
+      fmu.data(), grid.data());
+    return out;
+  }
+
+  OutArray integrate_cm_histogram(
+    double Ein, const Array1D& Eouts, const Array1D& mus) const
+  {
+    (void)Ein;
+    int n = n_edges_checked(Eouts);
+    int n_mus = static_cast<int>(mus.shape(0));
+    auto out = zeros(n - 1, n_mus - 1);
+    std::vector<double> grid(n_mus - 1);
+    d_.integrate_histogram(Eouts.data(), n, ptr_or_null(mus), n_mus,
+      out.data(), grid.data());
+    return out;
+  }
+
+private:
+  OwnedTabular adist_;
+  OwnedTabulated1D xs_;
+  ndpp::TwoBodyFGK d_ {};
+};
+
+//==============================================================================
+// Free gas with the constant cross section kernel (exact)
+//==============================================================================
+
+// Integrate the free-gas kernel over each outgoing group (Legendre moments
+// when mus is empty, lab cosine bins otherwise). cm_mu and cm_pdf give the
+// center-of-mass cosine PDF; empty means isotropic. Results are not
+// normalized.
+OutArray freegas_groups(double Ein, double awr, double kT,
+  const Array1D& Eouts, int n_moments, const Array1D& mus, double tolerance,
+  const Array1D& cm_mu, const Array1D& cm_pdf, bool cm_histogram)
+{
+  using ndpp::freegas_sab::MAX_MOMENTS;
+  if (Ein <= 0. || awr <= 0. || kT <= 0.)
+    throw std::invalid_argument("Ein, awr, and kT must be positive");
+  if (n_moments < 1 || n_moments > MAX_MOMENTS)
+    throw std::invalid_argument("between 1 and " +
+                                std::to_string(MAX_MOMENTS) +
+                                " moments or cosine bins are supported");
+  if (cm_mu.shape(0) != cm_pdf.shape(0) || cm_mu.shape(0) == 1)
+    throw std::invalid_argument("cm_mu and cm_pdf must have the same length, "
+                                "at least 2");
+  int n = n_edges_checked(Eouts);
+
+  ndpp::freegas_sab::Kernel k {};
+  k.Ein = Ein;
+  k.awr = awr;
+  k.kT = kT;
+  k.n_moments = n_moments;
+  k.mus = ptr_or_null(mus);
+  k.n_cm = static_cast<int>(cm_mu.shape(0));
+  k.cm_histogram = cm_histogram;
+  k.cm_mu = ptr_or_null(cm_mu);
+  k.cm_pdf = ptr_or_null(cm_pdf);
+
+  auto out = zeros(n - 1, n_moments);
+  ndpp::freegas_sab::integrate_groups(
+    k, Eouts.data(), n, tolerance, out.data());
+  return out;
+}
+
+} // namespace
+
+//==============================================================================
+// Module definition
+//==============================================================================
+
+NB_MODULE(_core, m)
+{
+  m.doc() = "Bindings of the NDPP C++ integration core. The classes here take "
+            "plain arrays; use the wrappers in the ndpp package, which build "
+            "them from openmc.data and openmc.stats objects.";
+
+  m.attr("HISTOGRAM") = static_cast<int>(ndpp::HISTOGRAM);
+  m.attr("LINLIN") = static_cast<int>(ndpp::LINLIN);
+  m.attr("LINLOG") = static_cast<int>(ndpp::LINLOG);
+  m.attr("LOGLIN") = static_cast<int>(ndpp::LOGLIN);
+  m.attr("LOGLOG") = static_cast<int>(ndpp::LOGLOG);
+  m.attr("ADIST_TABULAR") = static_cast<int>(ndpp::ADIST_TABULAR);
+  m.attr("ADIST_UNIFORM") = static_cast<int>(ndpp::ADIST_UNIFORM);
+  m.attr("ADIST_DISCRETE") = static_cast<int>(ndpp::ADIST_DISCRETE);
+  m.attr("FREEGAS_MAX_MOMENTS") = ndpp::freegas_sab::MAX_MOMENTS;
+
+  nb::class_<Uncorrelated>(m, "Uncorrelated")
+    .def(nb::init<const Array1D&, const Array1D&, int, const Array1D&,
+           const Array1D&, int>(),
+      "ax"_a, "ap"_a, "a_interp"_a, "ex"_a, "ep"_a, "e_interp"_a)
+    .def("__call__", &Uncorrelated::eval, "mu"_a, "Eout"_a)
+    .def("integrate_cm_legendre", &Uncorrelated::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &Uncorrelated::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
+    .def("integrate_lab_legendre", &Uncorrelated::integrate_lab_legendre,
+      "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+    .def("integrate_lab_histogram", &Uncorrelated::integrate_lab_histogram,
+      "Eouts"_a, "mus"_a);
+
+  nb::class_<KalbachMann>(m, "KalbachMann")
+    .def(nb::init<const Array1D&, const Array1D&, const IntArray1D&,
+           const IntArray1D&, const Array1D&, const Array1D&, const Array1D&,
+           int>(),
+      "slope_x"_a, "slope_y"_a, "breakpoints"_a, "interpolation"_a,
+      "precompound"_a, "ex"_a, "ep"_a, "e_interp"_a)
+    .def("__call__", &KalbachMann::eval, "mu"_a, "Eout"_a)
+    .def("integrate_cm_legendre", &KalbachMann::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &KalbachMann::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a);
+
+  nb::class_<Correlated>(m, "Correlated")
+    .def(nb::init<const Array2D&, const Array2D&, const std::vector<int>&,
+           const std::vector<int>&, const std::vector<int>&, const Array1D&,
+           const Array1D&, int>(),
+      "adists_x"_a, "adists_p"_a, "types"_a, "interps"_a, "dims"_a, "ex"_a,
+      "ep"_a, "e_interp"_a)
+    .def("__call__", &Correlated::eval, "mu"_a, "Eout"_a)
+    .def("integrate_cm_legendre", &Correlated::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &Correlated::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "awr"_a, "mus"_a)
+    .def("integrate_lab_legendre", &Correlated::integrate_lab_legendre,
+      "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+    .def("integrate_lab_histogram", &Correlated::integrate_lab_histogram,
+      "Eouts"_a, "mus"_a);
+
+  nb::class_<NBody>(m, "NBody")
+    .def(nb::init<double, double, double, double>(), "Emax"_a, "Estar"_a,
+      "C"_a, "exponent"_a)
+    .def_prop_ro("Emax", &NBody::Emax)
+    .def_prop_ro("Estar", &NBody::Estar)
+    .def_prop_ro("C", &NBody::C)
+    .def_prop_ro("exponent", &NBody::exponent)
+    .def("__call__", &NBody::eval, "mu"_a, "Eout"_a)
+    .def("integrate_cm_legendre", &NBody::integrate_cm_legendre, "Ein"_a,
+      "Eouts"_a, "awr"_a, "order"_a)
+    .def("integrate_cm_histogram", &NBody::integrate_cm_histogram, "Ein"_a,
+      "Eouts"_a, "awr"_a, "mus"_a)
+    .def("integrate_lab_legendre", &NBody::integrate_lab_legendre, "Eouts"_a,
+      "order"_a)
+    .def("integrate_lab_histogram", &NBody::integrate_lab_histogram,
+      "Eouts"_a, "mus"_a);
+
+  nb::class_<TwoBodyTAR>(m, "TwoBodyTAR")
+    .def(nb::init<const Array1D&, const Array1D&, int, double, double>(),
+      "ax"_a, "ap"_a, "a_interp"_a, "R"_a, "awr"_a)
+    .def("to_lab", &TwoBodyTAR::to_lab, "w"_a)
+    .def("integrate_cm_legendre", &TwoBodyTAR::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "order"_a)
+    .def("integrate_cm_histogram", &TwoBodyTAR::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "mus"_a);
+
+  nb::class_<TwoBodyFGK>(m, "TwoBodyFGK")
+    .def(nb::init<const Array1D&, const Array1D&, int, const Array1D&,
+           const Array1D&, const IntArray1D&, const IntArray1D&, bool, double,
+           double, double, double, double>(),
+      "ax"_a, "ap"_a, "a_interp"_a, "xs_x"_a, "xs_y"_a, "breakpoints"_a,
+      "interpolation"_a, "constant_xs"_a, "Ein"_a, "awr"_a, "kT"_a,
+      "Eout_first"_a, "Eout_last"_a)
+    .def_prop_ro("Eout_min", &TwoBodyFGK::Eout_min)
+    .def_prop_ro("Eout_max", &TwoBodyFGK::Eout_max)
+    .def("kernel", &TwoBodyFGK::kernel, "mus"_a, "Eout"_a)
+    .def("integrate_cm_legendre", &TwoBodyFGK::integrate_cm_legendre,
+      "Ein"_a, "Eouts"_a, "order"_a, "mus_grid"_a, "wgts"_a)
+    .def("integrate_cm_histogram", &TwoBodyFGK::integrate_cm_histogram,
+      "Ein"_a, "Eouts"_a, "mus"_a);
+
+  m.def("freegas_groups", &freegas_groups, "Ein"_a, "awr"_a, "kT"_a,
+    "Eouts"_a, "n_moments"_a, "mus"_a, "tolerance"_a, "cm_mu"_a, "cm_pdf"_a,
+    "cm_histogram"_a);
+}

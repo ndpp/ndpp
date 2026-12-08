@@ -1,4 +1,3 @@
-# cython: language_level=3
 r"""Accurate integration of the free-gas scattering kernel.
 
 For elastic scattering from a target with a constant cross section whose
@@ -51,21 +50,24 @@ of the cosine PDF over it.
 
 The computations are in the C++ core (``ndpp/core/freegas_sab.hpp``),
 written with an explicit stack and fixed-size arrays (no recursion or
-allocation) so that they map directly onto a GPU; this module binds them.
+allocation) so that they map directly onto a GPU; this module builds them from OpenMC data.
 
 """
 
+
 import numpy as np
 
-from ._core cimport Kernel, MAX_MOMENTS, integrate_groups
+from . import _core
 
 # Largest number of cosine bins (or Legendre moments) supported, for callers
-MAX_BINS = MAX_MOMENTS
+MAX_BINS = _core.FREEGAS_MAX_MOMENTS
+
+_EMPTY = np.empty(0)
 
 
-def freegas_legendre(double Ein, double awr, double kT, double[::1] Eouts,
-                     int order, double tolerance=1.e-8, cm_mu=None,
-                     cm_pdf=None, cm_interpolation='linear-linear'):
+def freegas_legendre(Ein, awr, kT, Eouts, order, tolerance=1.e-8,
+                     cm_mu=None, cm_pdf=None,
+                     cm_interpolation='linear-linear'):
     """Legendre moments of the free-gas kernel in each outgoing group.
 
     Parameters
@@ -96,17 +98,15 @@ def freegas_legendre(double Ein, double awr, double kT, double[::1] Eouts,
         that the P0 moments sum to one
 
     """
-    cdef Kernel k
-    if order < 0 or order + 1 > MAX_MOMENTS:
-        raise ValueError(f"Legendre order must be in [0, {MAX_MOMENTS - 1}]")
-    k.n_moments = order + 1
-    k.mus = NULL
-    return _integrate_groups(&k, Ein, awr, kT, Eouts, tolerance, cm_mu,
-                             cm_pdf, cm_interpolation)
+    if order < 0 or order + 1 > MAX_BINS:
+        raise ValueError(f"Legendre order must be in [0, {MAX_BINS - 1}]")
+    result = _groups(Ein, awr, kT, Eouts, order + 1, _EMPTY, tolerance,
+                     cm_mu, cm_pdf, cm_interpolation)
+    norm = result[:, 0].sum()
+    return result / norm if norm > 0. else result
 
 
-def freegas_histogram(double Ein, double awr, double kT, double[::1] Eouts,
-                      double[::1] mus, double tolerance=1.e-8, cm_mu=None,
+def freegas_histogram(Ein, awr, kT, Eouts, mus, tolerance=1.e-8, cm_mu=None,
                       cm_pdf=None, cm_interpolation='linear-linear'):
     """Free-gas kernel integrated over each outgoing group and lab cosine
     bin.
@@ -137,52 +137,28 @@ def freegas_histogram(double Ein, double awr, double kT, double[::1] Eouts,
         they sum to one
 
     """
-    cdef Kernel k
-    if mus.shape[0] < 2 or mus.shape[0] - 1 > MAX_MOMENTS:
-        raise ValueError(f"Number of cosine bins must be in "
-                         f"[1, {MAX_MOMENTS}]")
-    k.n_moments = mus.shape[0] - 1
-    k.mus = &mus[0]
-    return _integrate_groups(&k, Ein, awr, kT, Eouts, tolerance, cm_mu,
-                             cm_pdf, cm_interpolation)
+    mus = np.ascontiguousarray(mus, dtype=np.float64)
+    if len(mus) < 2 or len(mus) - 1 > MAX_BINS:
+        raise ValueError(f"Number of cosine bins must be in [1, {MAX_BINS}]")
+    result = _groups(Ein, awr, kT, Eouts, len(mus) - 1, mus, tolerance,
+                     cm_mu, cm_pdf, cm_interpolation)
+    norm = result.sum()
+    return result / norm if norm > 0. else result
 
 
-cdef _integrate_groups(Kernel* k, double Ein, double awr, double kT,
-                       double[::1] Eouts, double tolerance, cm_mu, cm_pdf,
-                       cm_interpolation):
-    """Integrate the kernel set up in k over each outgoing group and
-    normalize; shared by freegas_legendre and freegas_histogram."""
-    cdef double[::1] x, p
-    cdef double[:, ::1] r
-    if Ein <= 0. or awr <= 0. or kT <= 0.:
-        raise ValueError("Ein, awr, and kT must be positive")
-    k.n_cm = 0
-    k.cm_histogram = False
-    k.cm_mu = NULL
-    k.cm_pdf = NULL
-    if cm_mu is not None:
-        x = np.ascontiguousarray(cm_mu, dtype=float)
-        p = np.ascontiguousarray(cm_pdf, dtype=float)
-        if x.shape[0] < 2 or x.shape[0] != p.shape[0]:
-            raise ValueError("cm_mu and cm_pdf must have the same length, "
-                             "at least 2")
+def _groups(Ein, awr, kT, Eouts, n_moments, mus, tolerance, cm_mu, cm_pdf,
+            cm_interpolation):
+    """Check the center-of-mass data and call the core; shared by
+    freegas_legendre and freegas_histogram."""
+    if cm_mu is None:
+        cm_mu = cm_pdf = _EMPTY
+    else:
+        cm_mu = np.ascontiguousarray(cm_mu, dtype=np.float64)
+        cm_pdf = np.ascontiguousarray(cm_pdf, dtype=np.float64)
         if cm_interpolation not in ('linear-linear', 'histogram'):
             raise ValueError(f"Unsupported interpolation "
                              f"'{cm_interpolation}'")
-        k.n_cm = x.shape[0]
-        k.cm_histogram = (cm_interpolation == 'histogram')
-        k.cm_mu = &x[0]
-        k.cm_pdf = &p[0]
-    k.Ein = Ein
-    k.awr = awr
-    k.kT = kT
-
-    arr = np.zeros((Eouts.shape[0] - 1, k.n_moments))
-    r = arr
-    integrate_groups(k[0], &Eouts[0], Eouts.shape[0], tolerance, &r[0, 0])
-
-    if k.mus == NULL:
-        norm = arr[:, 0].sum()
-    else:
-        norm = arr.sum()
-    return arr / norm if norm > 0. else arr
+    return _core.freegas_groups(
+        Ein, awr, kT, np.ascontiguousarray(Eouts, dtype=np.float64),
+        n_moments, mus, tolerance, cm_mu, cm_pdf,
+        cm_interpolation == 'histogram')

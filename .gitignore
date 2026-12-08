@@ -47,3 +47,22 @@ ndpp/*.html
 *.egg-info/
 __pycache__/
 .pytest_cache/
+
+# CMake and scikit-build-core build products (including in-place editable
+# installs, which build in the source tree)
+build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile.cmake
+*.so
+*.egg-info/
+.pytest_cache/
+__pycache__/
+.cmake/
+.ninja_deps
+.ninja_log
+.skbuild-info.json
+CMakeInit.txt
+build.ninja
+*.a

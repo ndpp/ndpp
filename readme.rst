@@ -16,24 +16,29 @@ This branch is being modernized: NDPP is now a Python package (``ndpp/``)
 that reads nuclear data through OpenMC's data API (``openmc.data``). The
 integration kernels are a header-only C++ library in ``ndpp/core``, written
 so that it can later be compiled for GPUs (plain data structs, templates
-instead of virtual functions, no allocation or exceptions in the kernels);
-thin Cython modules bind it to Python. The original Fortran implementation is
+instead of virtual functions, no allocation or exceptions in the kernels).
+A nanobind_ extension module, ``ndpp._core`` (``src/bindings.cpp``), exposes
+it to Python, and the build uses CMake through scikit-build-core. The original Fortran implementation is
 kept in ``legacy/`` for reference.
 
 ------------
 Installation
 ------------
 
-NDPP requires Python 3.11+, a C++17 compiler, and the ``openmc`` Python
-package (its ``openmc.data`` and ``openmc.stats`` modules; the OpenMC
+NDPP requires Python 3.11+, a C++17 compiler, CMake 3.18+, and the ``openmc``
+Python package (its ``openmc.data`` and ``openmc.stats`` modules; the OpenMC
 executable is not needed). From the repository root::
 
     pip install .
 
-To build the compiled kernels in place for development::
+For development, an editable install that builds the extension in place (the
+build requirements ``scikit-build-core`` and ``nanobind`` must already be
+installed in the environment)::
 
-    pip install -e . --no-build-isolation
-    # or: python setup.py build_ext --inplace
+    pip install scikit-build-core nanobind
+    pip install --no-build-isolation -Ceditable.mode=inplace -e .
+
+Rerun the second command after changing any C++ source.
 
 -------
 Testing
@@ -78,5 +83,6 @@ NDPP is distributed under the MIT/X license.
 .. _MCNP: http://mcnp.lanl.gov
 .. _Serpent: http://montecarlo.vtt.fi
 .. _OpenMC: http://mit-crpg.github.io/openmc/index.html
+.. _nanobind: https://github.com/wjakob/nanobind
 .. _developer: mailto:nelsonag@umich.edu
 .. _Issues: https://bitbucket.org/nelsonag/ndpp/issues?status=new&status=open

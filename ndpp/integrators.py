@@ -93,8 +93,8 @@ def integrate(Ein, this, Eouts, scatter_format, cm, awr, freegas_cutoff, kT,
         if mus is None:
             mus = np.array([-1., 1.])
 
-        # Set mus_grid and wgts to a value so they wont fail as not None in
-        # the cython
+        # The C++ kernels take arrays, not None, so pass placeholders that
+        # are never read for this distribution type
         mus_grid = np.array([0.])
         wgts = np.array([[0.]])
 
