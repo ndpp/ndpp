@@ -1,7 +1,8 @@
 """Generate ndpp/core/constants_data.hpp: quadrature nodes and weights and
-special-function coefficients for the C++ core, written as hexadecimal
-floating-point literals so they are bit-for-bit the values NumPy and SciPy
-produce (and the earlier Cython kernels used).
+special-function coefficients for the C++ core. Each value is written as
+the shortest decimal literal that rounds back to the same double (Python's
+repr), so the header is readable and the values are bit-for-bit those NumPy
+and SciPy produce.
 
 Run from the repository root:  python tools/gen_constants.py
 """
@@ -11,7 +12,7 @@ from scipy.special import roots_sh_legendre
 
 
 def arr(name, values):
-    body = ',\n    '.join(float(v).hex() for v in values)
+    body = ',\n    '.join(repr(float(v)) for v in values)
     return (f'inline constexpr int {name}_N = {len(values)};\n'
             f'inline constexpr double {name}[{len(values)}] = {{\n    {body}}};\n')
 

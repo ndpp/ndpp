@@ -4,7 +4,7 @@ name: CI
 
 on:
   push:
-    branches: [updated_ndpp, updated_ndpp_cpp]
+    branches: [develop]
   pull_request:
   workflow_dispatch:
 
