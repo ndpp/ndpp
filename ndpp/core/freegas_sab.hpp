@@ -289,13 +289,15 @@ NDPP_HD inline void mu_integral(const Kernel& k, double Eout, double* result)
     result[l] *= factor;
 }
 
-// Difference between the two-panel and one-panel Simpson estimates: of P0
-// for Legendre moments, or the largest over the cosine bins
+// Largest difference between the two-panel and one-panel Simpson estimates
+// over all Legendre moments or cosine bins. Every moment is bounded by P0,
+// so one absolute tolerance on the P0 scale applies to all of them; checking
+// P0 alone leaves the higher moments under-resolved where their integrands
+// have structure that P0's lacks (such as at incoming energies far below kT,
+// especially for light targets).
 NDPP_HD inline double error_estimate(
   const Kernel& k, const double* left, const double* right, const double* whole)
 {
-  if (k.mus == nullptr)
-    return std::fabs(left[0] + right[0] - whole[0]);
   double err = 0.;
   for (int l = 0; l < k.n_moments; ++l) {
     const double d = std::fabs(left[l] + right[l] - whole[l]);
@@ -306,7 +308,7 @@ NDPP_HD inline double error_estimate(
 }
 
 // Adaptive Simpson integration over Eout in [a, b] of the cosine-integrated
-// moments, added to result; tol is the absolute tolerance on P0
+// moments, added to result; tol is the absolute tolerance on every moment
 NDPP_HD inline void simpson_E(
   const Kernel& k, double a, double b, double tol, double* result)
 {

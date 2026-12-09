@@ -87,7 +87,7 @@ def freegas_legendre(Ein, awr, kT, Eouts, order, tolerance=1.e-8,
     order : int
         Legendre expansion order (at most 31)
     tolerance : float, optional
-        Tolerance on the P0 moments relative to their sum
+        Tolerance on each moment, relative to the sum of the P0 moments
     cm_mu, cm_pdf : numpy.ndarray of float, optional
         Tabulated center-of-mass cosine PDF of the elastic data at `Ein`;
         isotropic if not given. As in OpenMC, the center-of-mass cosine is

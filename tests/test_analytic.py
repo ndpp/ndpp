@@ -220,15 +220,19 @@ def _freegas_reference(Ein, awr, kT, edges, order):
     return result / result[:, 0].sum()
 
 
-@pytest.mark.parametrize('awr, Ein, edges', [
-    (AWR_H1, 1., [0., 0.625, 2e7]),
-    (AWR_O16, 0.1, [0., 0.1, 0.625, 2e7]),
+@pytest.mark.parametrize('awr, Ein, edges, order', [
+    (AWR_H1, 1., [0., 0.625, 2e7], 1),
+    (AWR_O16, 0.1, [0., 0.1, 0.625, 2e7], 1),
+    # Far below kT the higher moments need finer outgoing energy
+    # integration than P0 does
+    (AWR_H1, 1e-5, [0., 0.625, 2e7], 3),
+    (AWR_O16, 1e-5, [0., 0.625, 2e7], 3),
 ])
-def test_freegas_brute_force(awr, Ein, edges):
+def test_freegas_brute_force(awr, Ein, edges, order):
     from ndpp.freegas_sab import freegas_legendre
     edges = np.array(edges)
-    result = freegas_legendre(Ein, awr, KT, edges, 1, 1e-7)
-    ref = _freegas_reference(Ein, awr, KT, edges, 1)
+    result = freegas_legendre(Ein, awr, KT, edges, order, 1e-7)
+    ref = _freegas_reference(Ein, awr, KT, edges, order)
     assert np.allclose(result, ref, rtol=0., atol=1e-7)
 
 
