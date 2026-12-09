@@ -26,12 +26,19 @@ def _energy_key(key):
     return key.rsplit('/', 1)[0] + '/energy'
 
 
-def compare(reference, result):
+def compare(reference, result, emin=0.):
     """Compare two result files.
 
     Both runs build their incoming energy grids adaptively, so the grids are
     not identical. Results are compared at the incoming energies the grids
     share, relative to the largest reference value of each dataset.
+
+    Parameters
+    ----------
+    reference, result : str
+        Paths of the files written by synthetic.save_results
+    emin : float, optional
+        Only incoming energies at or above this, in eV, are compared
 
     Returns
     -------
@@ -49,6 +56,8 @@ def compare(reference, result):
             Eb = b[_energy_key(key)][()]
             x, y = a[key][()], b[key][()]
             common, ia, ib = _shared(Ea, Eb)
+            keep = common >= emin
+            common, ia, ib = common[keep], ia[keep], ib[keep]
             scale = max(np.abs(x).max(), np.finfo(float).tiny)
             diff = np.abs(x[ia] - y[ib]).max() / scale if len(common) else \
                 np.inf

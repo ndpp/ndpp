@@ -1,0 +1,77 @@
+# Continuous integration: C++ unit tests, Python tests, and a clang-format
+# check of the C++ sources.
+name: CI
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  cpp:
+    name: C++ unit tests (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cxx: g++
+          - compiler: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DNDPP_BUILD_PYTHON=OFF -DNDPP_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  python:
+    name: Python tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install OpenMC's Python API
+        # The openmc package is not on PyPI; its Python API installs from
+        # source without building the OpenMC executable
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "openmc @ git+https://github.com/openmc-dev/openmc.git@develop"
+      - name: Install NDPP
+        # In-place editable install, as in development: the tests import
+        # ndpp from the source tree, so the extension must be built there
+        run: |
+          python -m pip install scikit-build-core nanobind
+          python -m pip install --no-build-isolation \
+            -Ceditable.mode=inplace -e ".[test]"
+      - name: Test
+        run: python -m pytest tests --run-slow
+
+  format:
+    name: clang-format
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting
+        # Generated headers (constants_data.hpp, scipy_reference.hpp) are
+        # excluded
+        run: |
+          clang-format --version
+          clang-format --dry-run --Werror \
+            $(git ls-files 'ndpp/core/*.hpp' 'src/*.cpp' 'tests/cpp/*.cpp' \
+              | grep -v constants_data.hpp)

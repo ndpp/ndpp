@@ -21,6 +21,7 @@ from .kalbach import KM
 from .nbody import NBody
 from .twobody_tar import TwoBody_TAR
 from .twobody_fgk import TwoBody_FGK, freegas_uses_cxs
+from .tables import compiled_table, compiled_twobody_table
 from .freegas_sab import freegas_legendre, freegas_histogram, \
     MAX_BINS as _FREEGAS_MAX_BINS
 
@@ -93,8 +94,8 @@ def integrate(Ein, this, Eouts, scatter_format, cm, awr, freegas_cutoff, kT,
         if mus is None:
             mus = np.array([-1., 1.])
 
-        # Set mus_grid and wgts to a value so they wont fail as not None in
-        # the cython
+        # The C++ kernels take arrays, not None, so pass placeholders that
+        # are never read for this distribution type
         mus_grid = np.array([0.])
         wgts = np.array([[0.]])
 
@@ -363,6 +364,13 @@ def integrate_twobody_cm_TAR(this, Ein, Eouts, awr, q_value, order, mus):
 
     """
 
+    # Tabular or uniform cosine data is interpolated and integrated in C++
+    table = compiled_twobody_table(this, awr, q_value)
+    if table is not None:
+        if order is not None:
+            return table.integrate_cm_legendre(Ein, Eouts, order)
+        return table.integrate_cm_histogram(Ein, Eouts, mus)
+
     # Generate the incoming distribution via interpolation
     if this.angle:
         adist = interpolate_distribution(this.angle, Ein)
@@ -415,6 +423,25 @@ def integrate_generic(this, Ein, Eouts, awr, order, mus, mus_grid, wgts, cm):
         Integral indexed by [outgoing group, order or angular bin]
 
     """
+
+    # Distributions with a C++ table are interpolated and integrated there
+    table = compiled_table(this)
+    if isinstance(this, KalbachMann) and not cm:
+        # Kalbach-Mann data is always in the center-of-mass frame
+        table = None
+    if isinstance(this, CorrelatedAngleEnergy) and cm and table is not None \
+            and table.discrete:
+        # Discrete cosines are only handled in the lab frame (raised below)
+        table = None
+    if table is not None:
+        if cm:
+            if order is not None:
+                return table.integrate_cm_legendre(Ein, Eouts, awr, order)
+            return table.integrate_cm_histogram(Ein, Eouts, awr, mus)
+        if order is not None:
+            return table.integrate_lab_legendre(Ein, Eouts, order, mus_grid,
+                                                wgts)
+        return table.integrate_lab_histogram(Ein, Eouts, mus)
 
     # Pre-process to obtain our energy and angle distributions
     if isinstance(this, UncorrelatedAngleEnergy):

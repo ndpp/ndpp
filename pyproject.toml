@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=64", "wheel", "cython>=3.0", "numpy>=1.24"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "ndpp"
@@ -20,8 +20,11 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest"]
 
-[tool.setuptools]
-packages = ["ndpp"]
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+build-dir = "build/{wheel_tag}"
+wheel.packages = ["ndpp"]
+sdist.exclude = ["build", "legacy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -220,15 +220,19 @@ def _freegas_reference(Ein, awr, kT, edges, order):
     return result / result[:, 0].sum()
 
 
-@pytest.mark.parametrize('awr, Ein, edges', [
-    (AWR_H1, 1., [0., 0.625, 2e7]),
-    (AWR_O16, 0.1, [0., 0.1, 0.625, 2e7]),
+@pytest.mark.parametrize('awr, Ein, edges, order', [
+    (AWR_H1, 1., [0., 0.625, 2e7], 1),
+    (AWR_O16, 0.1, [0., 0.1, 0.625, 2e7], 1),
+    # Far below kT the higher moments need finer outgoing energy
+    # integration than P0 does
+    (AWR_H1, 1e-5, [0., 0.625, 2e7], 3),
+    (AWR_O16, 1e-5, [0., 0.625, 2e7], 3),
 ])
-def test_freegas_brute_force(awr, Ein, edges):
+def test_freegas_brute_force(awr, Ein, edges, order):
     from ndpp.freegas_sab import freegas_legendre
     edges = np.array(edges)
-    result = freegas_legendre(Ein, awr, KT, edges, 1, 1e-7)
-    ref = _freegas_reference(Ein, awr, KT, edges, 1)
+    result = freegas_legendre(Ein, awr, KT, edges, order, 1e-7)
+    ref = _freegas_reference(Ein, awr, KT, edges, order)
     assert np.allclose(result, ref, rtol=0., atol=1e-7)
 
 
@@ -304,9 +308,11 @@ def test_freegas_dispatch():
     assert np.array_equal(result, ref)
 
 
-def _mc_freegas_anisotropic(awr, Ein, kT, edges, order, b, n, seed=3):
+def _mc_freegas_anisotropic(awr, Ein, kT, edges, order, b, n, seed=3,
+                            histogram=None):
     """Exact-kinematics Monte Carlo of constant cross section free-gas
-    scattering with center-of-mass cosine PDF 0.5 (1 + b omega), sampled
+    scattering with center-of-mass cosine PDF 0.5 (1 + b omega), or the
+    histogram PDF given as (bin boundaries, bin probabilities), sampled
     independently of the target velocity as OpenMC does; group Legendre
     moments normalized so the P0 moments sum to one (E = v^2 units)."""
     rng = np.random.default_rng(seed)
@@ -320,9 +326,16 @@ def _mc_freegas_anisotropic(awr, Ein, kT, edges, order, b, n, seed=3):
         rel = v_n - v_cm
         speed = np.linalg.norm(rel, axis=1)
         e_z = rel / speed[:, None]
-        # Center-of-mass cosine by inverting the CDF of 0.5 (1 + b omega)
         xi = rng.uniform(size=m)
-        omega = (-1. + np.sqrt((1. - b)**2 + 4. * b * xi)) / b
+        if histogram is None:
+            # Center-of-mass cosine by inverting the CDF of 0.5 (1 + b omega)
+            omega = (-1. + np.sqrt((1. - b)**2 + 4. * b * xi)) / b
+        else:
+            # A bin by its probability, then uniformly within it
+            bounds, prob = histogram
+            k = np.searchsorted(np.cumsum(prob), xi * np.sum(prob))
+            k = np.minimum(k, len(prob) - 1)
+            omega = rng.uniform(bounds[k], bounds[k + 1])
         phi = rng.uniform(0., 2. * np.pi, m)
         # Orthonormal basis around the relative velocity
         t = np.where(np.abs(e_z[:, :1]) < 0.9, [[1., 0., 0.]], [[0., 1., 0.]])
@@ -365,6 +378,45 @@ def test_freegas_anisotropic_monte_carlo(awr, Ein):
     ref = _mc_freegas_anisotropic(awr, Ein, KT, edges, 2, b, 10_000_000)
     # Statistical uncertainty of the reference is about 1e-4
     assert np.allclose(result, ref, rtol=0., atol=5e-4)
+
+
+@pytest.mark.slow
+def test_freegas_histogram_cm_monte_carlo():
+    # A strongly anisotropic center-of-mass histogram, whose jumps the
+    # kernel's integral over the target velocity is split at
+    from ndpp.freegas_sab import freegas_legendre
+    bounds = np.array([-1., -0.5, 0.2, 0.6, 1.])
+    prob = np.array([0.05, 0.15, 0.3, 0.5])
+    pdf = np.append(prob / np.diff(bounds), 0.)
+    Ein = 0.1
+    edges = Ein * np.array([0., 0.2, 0.5, 0.8, 0.95, 1., 1.2, 3., 1e3])
+    result = freegas_legendre(Ein, AWR_O16, KT, edges, 2, 1e-8, bounds, pdf,
+                              'histogram')
+    result /= result[:, 0].sum()
+    ref = _mc_freegas_anisotropic(AWR_O16, Ein, KT, edges, 2, None,
+                                  10_000_000, histogram=(bounds, prob))
+    # Statistical uncertainty of the reference is about 1e-4
+    assert np.allclose(result, ref, rtol=0., atol=5e-4)
+
+
+@pytest.mark.parametrize('interpolation', ['linear-linear', 'histogram'])
+def test_freegas_kinked_cm_table_converges(interpolation):
+    # A center-of-mass PDF with many kinks (as in the elastic data of heavy
+    # nuclides such as Pr-141 at thermal energies) meets the requested
+    # tolerance: the result agrees with one at a much tighter tolerance
+    from ndpp.freegas_sab import freegas_legendre
+    cm_mu = np.linspace(-1., 1., 14)
+    wiggle = np.where(np.arange(14) % 2 == 1, 0.004, -0.004)
+    wiggle[[0, -1]] = 0.
+    cm_pdf = 0.5 * (1. + 0.01 * cm_mu + wiggle)
+    edges = np.array([0., 0.625, 1e3, 1e5, 1e6, 2e7])
+    for Ein in (1e-3, 0.1):
+        args = (Ein, 139.7, KT, edges, 3)
+        cm = (cm_mu, cm_pdf, interpolation)
+        result = freegas_legendre(*args, 1e-7, *cm)
+        ref = freegas_legendre(*args, 1e-10, *cm)
+        scale = ref[:, 0].sum()
+        assert np.allclose(result / scale, ref / scale, rtol=0., atol=1e-7)
 
 
 def test_freegas_constant_cm_table_is_isotropic():

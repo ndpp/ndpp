@@ -162,6 +162,11 @@ def _linearizer(Ein_grid, func, args, tolerance, min_rel_threshold,
     return np.array(Ein_output), np.array(results_out)
 
 
+# The adaptive linearizer, which the C++ driver reproduces; tests may replace
+# _linearizer (e.g., with a fixed grid), in which case the Python driver runs
+ADAPTIVE_LINEARIZER = _linearizer
+
+
 def sab_elastic_parts(xs, distribution):
     """Split thermal elastic data into its coherent and incoherent parts.
 
