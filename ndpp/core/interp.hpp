@@ -22,6 +22,14 @@ NDPP_HD inline std::size_t bisect(
   return lo;
 }
 
+// Smallest of the n ascending values xs greater than x, or infinity if
+// there is none
+NDPP_HD inline double next_point(const double* xs, std::size_t n, double x)
+{
+  const std::size_t i = bisect(xs, x, 0, n);
+  return i < n ? xs[i] : INFINITY;
+}
+
 // Interpolate between (xi, yi) and (xi1, yi1) with an interpolation law. A
 // zero-width interval (a discontinuity) has nothing to interpolate: the lower
 // value is returned rather than dividing by zero.

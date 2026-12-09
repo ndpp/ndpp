@@ -630,7 +630,7 @@ struct NBodyTable {
   double q_value;
   int n_particles; // 3, 4, or 5
 
-  // The distribution at incoming energy Ein (ndpp.nbody.NBody)
+  // The distribution at incoming energy Ein
   NDPP_HD NBody at(double Ein) const
   {
     const double Ap = total_mass;

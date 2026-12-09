@@ -78,7 +78,7 @@ struct DistributionTable {
     const std::size_t na = static_cast<std::size_t>(s.n_angle());
     switch (kind) {
     case KALBACH_MANN:
-      return kalbach_mann.workspace_size() + na;
+      return kalbach_mann.workspace_size();
     case CORRELATED:
       return correlated.workspace_size() + correlated.max_eout() * na + na;
     case UNCORRELATED:
@@ -105,6 +105,9 @@ struct DistributionTable {
     const int ng = s.n_groups(), na = s.n_angle();
     for (int i = 0; i < ng * na; ++i)
       out[i] = 0.;
+    // ndpp.Ndpp limits the number of lab cosine bins up front
+    if (cm && kind != TWO_BODY && !s.legendre && na > MAX_ANGULAR)
+      return EVAL_UNSUPPORTED;
 
     switch (kind) {
     case TWO_BODY: {
@@ -125,8 +128,7 @@ struct DistributionTable {
       if (!cm)
         return EVAL_UNSUPPORTED;
       const KalbachMann d = kalbach_mann.at(Ein, work);
-      double* y = work + kalbach_mann.workspace_size();
-      integrate_cm(d, Ein, s, out, y);
+      integrate_cm(d, Ein, s, out);
       return EVAL_OK;
     }
     case CORRELATED: {
@@ -139,7 +141,7 @@ struct DistributionTable {
       const Correlated d = correlated.at(Ein, work, iwork);
       double* y = work + correlated.workspace_size();
       if (cm) {
-        integrate_cm(d, Ein, s, out, y);
+        integrate_cm(d, Ein, s, out);
       } else {
         if (s.legendre) {
           d.adist_moments(s.mus_grid, s.n_grid, s.wgts, na, y);
@@ -153,7 +155,7 @@ struct DistributionTable {
     case N_BODY: {
       const NBody d = n_body.at(Ein);
       if (cm) {
-        integrate_cm(d, Ein, s, out, work);
+        integrate_cm(d, Ein, s, out);
       } else if (s.legendre) {
         d.integrate_lab(s.Eouts, s.n_edges, nullptr, 0, na, out, work);
       } else {
@@ -167,7 +169,7 @@ struct DistributionTable {
         return EVAL_UNSUPPORTED; // a failed linearization
       double* y = work + uncorrelated.workspace_size();
       if (cm) {
-        integrate_cm(d, Ein, s, out, y);
+        integrate_cm(d, Ein, s, out);
       } else {
         if (s.legendre) {
           d.angle_moments(s.mus_grid, s.n_grid, s.wgts, na, y);
@@ -182,15 +184,17 @@ struct DistributionTable {
   }
 
 private:
+  // Center-of-mass distributions (energyangle.hpp)
   template<class D>
   NDPP_HD static void integrate_cm(
-    const D& d, double Ein, const Settings& s, double* out, double* y)
+    const D& d, double Ein, const Settings& s, double* out)
   {
     if (s.legendre) {
-      integrate_cm_legendre(d, Ein, s.Eouts, s.n_edges, s.awr, s.order, out, y);
+      ::ndpp::integrate_cm(
+        d, Ein, s.Eouts, s.n_edges, s.awr, LegendreScore {s.order + 1}, out);
     } else {
-      integrate_cm_histogram(
-        d, Ein, s.Eouts, s.n_edges, s.awr, s.mus, s.n_mus, out, y);
+      ::ndpp::integrate_cm(d, Ein, s.Eouts, s.n_edges, s.awr,
+        HistogramScore {s.mus, s.n_mus}, out);
     }
   }
 

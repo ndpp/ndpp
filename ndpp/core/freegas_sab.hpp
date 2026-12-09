@@ -28,7 +28,7 @@ namespace ndpp {
 namespace freegas_sab {
 
 // Maximum number of Legendre moments or cosine bins
-inline constexpr int MAX_MOMENTS = 32;
+inline constexpr int MAX_MOMENTS = MAX_ANGULAR;
 // Maximum number of pending intervals of the adaptive Simpson stack
 inline constexpr int MAX_STACK = 64;
 // Maximum number of times an outgoing energy interval is halved

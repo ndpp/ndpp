@@ -1,8 +1,9 @@
 // Continuous energy-angle distributions at one incoming energy: Kalbach-Mann
 // (ENDF law 44), uncorrelated, correlated tabular (law 61), and N-body phase
-// space (law 6). Each provides eval(mu, Eout), the joint density in the frame
-// of its data, for the center-of-mass integration of energyangle.hpp, and
-// lab-frame integration routines where the data can be given in the lab.
+// space (law 6). Each provides its joint density in the frame of its data,
+// with its breakpoints, for the center-of-mass integration of
+// energyangle.hpp (see there for the interface), and lab-frame integration
+// routines where the data can be given in the lab.
 #pragma once
 
 #include "common.hpp"
@@ -24,26 +25,54 @@ struct KalbachMann {
   double Eout_min;
   double Eout_max;
 
-  NDPP_HD double eval(double mu, double Eout) const
+  // State at one outgoing energy: the outgoing energy PDF f, the slope a,
+  // the precompound fraction r, and the normalization a / (2 sinh a)
+  struct Point {
+    double f;
+    double a;
+    double r;
+    double norm;
+  };
+
+  NDPP_HD Point at_eout(double Eout) const
   {
     std::size_t idx;
     int law;
-    const double a = tabulated1d_eval(slope, Eout, &idx, &law);
-    if (a == 0.)
-      return 0.;
+    Point p;
+    p.f = tabular_eval(edist, Eout);
+    p.a = tabulated1d_eval(slope, Eout, &idx, &law);
     // The precompound factor is tabulated on the slope's grid, so reuse the
     // interval found above. At the top point or on a zero-width interval
     // there is nothing to interpolate between: take the tabulated value.
-    double r;
     if (idx + 1 >= slope.n || slope.x[idx + 1] <= slope.x[idx]) {
-      r = precompound[idx];
+      p.r = precompound[idx];
     } else {
-      r = interpolate(Eout, slope.x[idx], slope.x[idx + 1], precompound[idx],
+      p.r = interpolate(Eout, slope.x[idx], slope.x[idx + 1], precompound[idx],
         precompound[idx + 1], law);
     }
-    const double f_Eout = tabular_eval(edist, Eout);
-    return f_Eout * 0.5 * a / std::sinh(a) *
-           (std::cosh(a * mu) + r * std::sinh(a * mu));
+    // A zero slope is the isotropic limit
+    p.norm = p.a == 0. ? 0.5 : 0.5 * p.a / std::sinh(p.a);
+    return p;
+  }
+
+  NDPP_HD double density(const Point& p, double mu) const
+  {
+    return p.f * p.norm * (std::cosh(p.a * mu) + p.r * std::sinh(p.a * mu));
+  }
+
+  // The cosine distribution is analytic
+  NDPP_HD int cosine_points(const Point& /*p*/, const double** xs) const
+  {
+    *xs = nullptr;
+    return 0;
+  }
+
+  // The outgoing energy PDF and the slope and precompound fraction are
+  // tabulated on their own grids
+  NDPP_HD double next_break(double Eout) const
+  {
+    return dmin(
+      next_point(edist.x, edist.n, Eout), next_point(slope.x, slope.n, Eout));
   }
 };
 
@@ -58,10 +87,30 @@ struct Uncorrelated {
 
   NDPP_HD double adist_eval(double mu) const { return tabular_eval(adist, mu); }
 
-  NDPP_HD double eval(double mu, double Eout) const
+  // State at one outgoing energy: the outgoing energy PDF
+  struct Point {
+    double f;
+  };
+
+  NDPP_HD Point at_eout(double Eout) const
   {
-    const double f_Eout = tabular_eval(edist, Eout);
-    return f_Eout * adist_eval(mu);
+    return {tabular_eval(edist, Eout)};
+  }
+
+  NDPP_HD double density(const Point& p, double mu) const
+  {
+    return p.f * adist_eval(mu);
+  }
+
+  NDPP_HD int cosine_points(const Point& /*p*/, const double** xs) const
+  {
+    *xs = adist.x;
+    return static_cast<int>(adist.n);
+  }
+
+  NDPP_HD double next_break(double Eout) const
+  {
+    return next_point(edist.x, edist.n, Eout);
   }
 
   // Lab frame: the integral separates into an angular and an energy part.
@@ -168,11 +217,49 @@ struct Correlated {
     return 0.;
   }
 
-  NDPP_HD double eval(double mu, double Eout) const
-  {
+  // State at one outgoing energy: the outgoing energy PDF and the cosine
+  // distribution in use
+  struct Point {
     double f;
-    const std::size_t i = nearest_adist(Eout, &f);
-    return f * adist_eval(i, mu);
+    std::size_t i;
+  };
+
+  NDPP_HD Point at_eout(double Eout) const
+  {
+    Point p;
+    p.i = nearest_adist(Eout, &p.f);
+    return p;
+  }
+
+  NDPP_HD double density(const Point& p, double mu) const
+  {
+    return p.f * adist_eval(p.i, mu);
+  }
+
+  NDPP_HD int cosine_points(const Point& p, const double** xs) const
+  {
+    if (adists_type[p.i] != ADIST_TABULAR) {
+      *xs = nullptr;
+      return 0;
+    }
+    *xs = adists_x + p.i * max_points;
+    return adists_dim[p.i];
+  }
+
+  // The tabulated outgoing energies and the midpoints between them, where
+  // the nearest cosine distribution changes
+  NDPP_HD double next_break(double Eout) const
+  {
+    const std::size_t j = bisect(edist.x, Eout, 0, edist.n);
+    if (j >= edist.n)
+      return INFINITY;
+    double next = edist.x[j];
+    if (j > 0) {
+      const double mid = 0.5 * (edist.x[j - 1] + edist.x[j]);
+      if (mid > Eout)
+        next = dmin(next, mid);
+    }
+    return next;
   }
 
   // Integral of the outgoing energy PDF over [a, b] within tabulated
@@ -321,12 +408,27 @@ struct NBody {
   double Eout_min;
   double Eout_max;
 
-  NDPP_HD double eval(double /*mu*/, double Eout) const
+  // State at one outgoing energy: the density, isotropic in the CM frame
+  struct Point {
+    double f;
+  };
+
+  NDPP_HD Point at_eout(double Eout) const
   {
     if (Eout <= 0. || Eout >= Emax)
-      return 0.;
-    return C * std::sqrt(Eout) * std::pow(Emax - Eout, exponent);
+      return {0.};
+    return {C * std::sqrt(Eout) * std::pow(Emax - Eout, exponent)};
   }
+
+  NDPP_HD double density(const Point& p, double /*mu*/) const { return p.f; }
+
+  NDPP_HD int cosine_points(const Point& /*p*/, const double** xs) const
+  {
+    *xs = nullptr;
+    return 0;
+  }
+
+  NDPP_HD double next_break(double /*Eout*/) const { return INFINITY; }
 
   NDPP_HD double mu_min(double Eout) const
   {

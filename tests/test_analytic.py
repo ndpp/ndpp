@@ -10,7 +10,7 @@ sampling.
 
 import numpy as np
 import pytest
-from scipy import integrate
+from scipy import integrate, optimize
 from scipy.special import eval_legendre
 
 import openmc.data
@@ -569,99 +569,229 @@ def test_correlated_finely_tabulated_outgoing_energy():
     assert np.allclose(result, ref, rtol=0., atol=1e-13)
 
 
-def _cm_reference(Ein, awr, energy_pdf, Emax, angle_pdf, edges, order,
-                  breaks=()):
-    """Group Legendre moments of a center-of-mass distribution with outgoing
-    energy PDF energy_pdf(E') on [0, Emax] and cosine PDF angle_pdf(w, E'),
-    by direct integration over E' and the center-of-mass cosine w.
+def _cm_reference(Ein, awr, energy_pdf, Emax, angle_pdf, edges, order=None,
+                  mus=None, breaks=(), angle_breaks=()):
+    """Group Legendre moments (order) or lab cosine bins (mus) of a
+    center-of-mass distribution with outgoing energy PDF energy_pdf(E') on
+    [0, Emax] and cosine PDF angle_pdf(w, E'), by direct integration over E'
+    and the center-of-mass cosine w.
 
-    With Ec = Ein / (A + 1)^2 the lab energy is E = E' + Ec + 2 sqrt(Ec E') w,
-    linear in w, so each group's range of w is found exactly; the lab cosine
-    is (sqrt(E') w + sqrt(Ec)) / sqrt(E). Normalized so the P0 moments sum
-    to one."""
-    Ec = Ein / (awr + 1.)**2
-    w_gl, wt_gl = np.polynomial.legendre.leggauss(48)
+    With a = sqrt(Ein) / (A + 1) and t = sqrt(E'), the lab energy is
+    E = t^2 + a^2 + 2 a t w, linear in w, so each group's range of w is found
+    exactly; the lab cosine is (t w + a) / sqrt(E). The outer integral is
+    adaptive (scipy.integrate.quad_vec) in theta, E' = Emax sin^2(theta),
+    on panels between the breakpoints of the distribution (breaks) and the
+    E' where a group boundary is reached at w = -1 or +1. The inner integral
+    uses a 64-point Gauss-Legendre rule on pieces of w split at the kinks of
+    the cosine PDF (angle_breaks) and, for cosine bins, at the w where the
+    lab cosine crosses a bin boundary, found numerically by bracketing on a
+    grid. Normalized so the P0 moments (or all bins) sum to one."""
+    a = np.sqrt(Ein) / (awr + 1.)
+    x_gl, wt_gl = np.polynomial.legendre.leggauss(64)
+    n_groups = len(edges) - 1
+    n_values = order + 1 if mus is None else len(mus) - 1
+    w_grid = np.linspace(-1., 1., 4001)
 
-    def inner(Ep, g):
-        # Moments of group g at outgoing CM energy Ep
+    def inner(theta):
+        t = np.sqrt(Emax) * np.sin(theta)
+        Ep = t * t
+        result = np.zeros((n_groups, n_values))
         if Ep <= 0.:
-            return np.zeros(order + 1)
-        c = 2. * np.sqrt(Ec * Ep)
-        lo = max(-1., (edges[g] - Ep - Ec) / c)
-        hi = min(1., (edges[g + 1] - Ep - Ec) / c)
-        if hi <= lo:
-            return np.zeros(order + 1)
-        w = 0.5 * (hi - lo) * w_gl + 0.5 * (hi + lo)
-        E = Ep + Ec + c * w
-        mu = (np.sqrt(Ep) * w + np.sqrt(Ec)) / np.sqrt(E)
-        f = 0.5 * (hi - lo) * wt_gl * angle_pdf(w, Ep)
-        return np.array([np.sum(f * eval_legendre(l, mu))
-                         for l in range(order + 1)]) * energy_pdf(Ep)
+            return result
 
-    # E' where a group boundary is reached at w = +-1
-    points = list(breaks)
+        def mu(w):
+            return (t * w + a) / np.sqrt(Ep + a * a + 2. * a * t * w)
+
+        cuts = list(angle_breaks)
+        if mus is not None:
+            # The lab cosine is monotonic on either side of its minimum at
+            # w = -t / a (for t < a), so bracketing on a grid that includes
+            # it finds both crossings of a bin boundary however close
+            grid = np.union1d(w_grid, [-t / a]) if t < a else w_grid
+            mu_grid = mu(grid)
+            for m in mus[1:-1]:
+                d = mu_grid - m
+                for i in np.nonzero(np.sign(d[:-1]) * np.sign(d[1:]) < 0)[0]:
+                    cuts.append(optimize.brentq(
+                        lambda w: mu(w) - m, grid[i], grid[i + 1],
+                        xtol=1e-15))
+        c = 2. * a * t
+        f_E = energy_pdf(Ep)
+        for g in range(n_groups):
+            lo = max(-1., (edges[g] - Ep - a * a) / c)
+            hi = min(1., (edges[g + 1] - Ep - a * a) / c)
+            if hi <= lo:
+                continue
+            points = [lo] + sorted(x for x in cuts if lo < x < hi) + [hi]
+            for w0, w1 in zip(points[:-1], points[1:]):
+                w = 0.5 * (w1 - w0) * x_gl + 0.5 * (w1 + w0)
+                f = 0.5 * (w1 - w0) * wt_gl * angle_pdf(w, Ep) * f_E
+                if mus is None:
+                    for l in range(n_values):
+                        result[g, l] += np.sum(f * eval_legendre(l, mu(w)))
+                else:
+                    k = np.searchsorted(mus, mu(0.5 * (w0 + w1))) - 1
+                    result[g, min(max(k, 0), n_values - 1)] += np.sum(f)
+        # dE' = 2 Emax sin(theta) cos(theta) dtheta
+        return result * Emax * np.sin(2. * theta)
+
+    points = [p for p in breaks if 0. < p < Emax]
     for edge in edges:
-        for s in (np.sqrt(edge) - np.sqrt(Ec), np.sqrt(edge) + np.sqrt(Ec)):
-            if s > 0. and s * s < Emax:
+        for s in (np.sqrt(edge) - a, np.sqrt(edge) + a):
+            if s * s < Emax:
                 points.append(s * s)
-    points = sorted(p for p in set(points) if 0. < p < Emax)
-    result = np.zeros((len(edges) - 1, order + 1))
-    for g in range(len(edges) - 1):
-        for l in range(order + 1):
-            result[g, l] = integrate.quad(
-                lambda Ep: inner(Ep, g)[l], 0., Emax, points=points or None,
-                epsabs=0., epsrel=1e-11, limit=500)[0]
-    return result / result[:, 0].sum()
+    if mus is not None:
+        # E' where a group boundary is reached at a bin boundary m, and where
+        # the minimum lab cosine (for t < a) reaches m > 0
+        for m in mus[1:-1]:
+            points.append(a * a * (1. - m * m) if m > 0. else 0.)
+            for edge in edges:
+                points.append(edge + a * a - 2. * a * np.sqrt(edge) * m)
+        points = [p for p in points if 0. <= p < Emax]
+    thetas = np.arcsin(np.sqrt(np.array(sorted(set(points + [0., Emax])))
+                               / Emax))
+    result = np.zeros((n_groups, n_values))
+    for th0, th1 in zip(thetas[:-1], thetas[1:]):
+        if th1 > th0:
+            result += integrate.quad_vec(inner, th0, th1, epsabs=1e-15,
+                                         epsrel=1e-12)[0]
+    return result / (result[:, 0].sum() if mus is None else result.sum())
 
 
-def test_kalbach_mann():
-    # Kalbach-Mann scattering in the center-of-mass frame: cosine PDF
-    # a / (2 sinh a) (cosh(a w) + r sinh(a w)) with a slope a and precompound
-    # fraction r that vary with the outgoing energy
-    awr, Ein = 55.45, 1.4e7
-    ex = np.array([0., 2e6, 6e6, 1e7])
-    ep = np.array([0., 3e-7, 1e-7, 0.])
-    ep /= np.sum(0.5 * (ep[1:] + ep[:-1]) * np.diff(ex))
-    slope = openmc.data.Tabulated1D(ex, [0.2, 0.8, 1.5, 2.5])
-    precompound = openmc.data.Tabulated1D(ex, [0.0, 0.3, 0.6, 0.9])
+def _kalbach_mann(ex, ep, slope, precompound):
+    """Kalbach-Mann distribution at every incoming energy, with its cosine
+    PDF a / (2 sinh a) (cosh(a w) + r sinh(a w)) for the reference"""
+    slope = openmc.data.Tabulated1D(ex, slope)
+    precompound = openmc.data.Tabulated1D(ex, precompound)
     edist = _tabular(ex, ep)
     dist = openmc.data.KalbachMann(
         np.array([2]), np.array([2]), np.array([1e6, 2e7]), [edist, edist],
         [precompound, precompound], [slope, slope])
-    edges = np.array([0., 1e3, 1e5, 1e6, 3e6, 2e7])
-    order = 3
-    result = evaluate(dist, Ein, edges, awr, order=order)
 
     def angle_pdf(w, Ep):
         a, r = slope(Ep), precompound(Ep)
         return a / (2. * np.sinh(a)) * (np.cosh(a * w) + r * np.sinh(a * w))
 
+    return dist, angle_pdf
+
+
+# Group structures of the center-of-mass tests: one from zero, and one
+# finer one from 1e-5 eV
+CM_EDGES = [np.array([0., 1e3, 1e5, 1e6, 3e6, 2e7]),
+            np.array([1e-5, 1e2, 1e4, 3e5, 1e6, 2e6, 4e6, 8e6, 2e7])]
+CM_MUS = np.linspace(-1., 1., 9)
+
+
+def _cm_angle(order, mus):
+    """Angular arguments of evaluate: lab cosine bins mus if given, else
+    Legendre moments to order"""
+    return {'order': order} if mus is None else {'mus': mus}
+
+
+def _check_cm(result, ref, histogram):
+    """Compare a center-of-mass result with _cm_reference, which is accurate
+    to about 1e-12 (5e-11 for the lowest lab energies of light targets,
+    where its fixed inner rule meets the rapid change of the lab cosine)."""
+    total = result.sum() if histogram else result[:, 0].sum()
+    assert np.allclose(result / total, ref, rtol=0., atol=1e-10)
+
+
+@pytest.mark.parametrize('awr', [55.45, 1.0])
+@pytest.mark.parametrize('edges', CM_EDGES)
+@pytest.mark.parametrize('histogram', [False, True])
+def test_kalbach_mann(awr, edges, histogram):
+    # Kalbach-Mann scattering in the center-of-mass frame, with a slope and
+    # precompound fraction that vary with the outgoing energy
+    ex = np.array([0., 2e6, 6e6, 1e7])
+    ep = np.array([0., 3e-7, 1e-7, 0.])
+    ep /= np.sum(0.5 * (ep[1:] + ep[:-1]) * np.diff(ex))
+    dist, angle_pdf = _kalbach_mann(ex, ep, [0.2, 0.8, 1.5, 2.5],
+                                    [0.0, 0.3, 0.6, 0.9])
+    Ein, order = 1.4e7, 3
+    mus = CM_MUS if histogram else None
+    result = evaluate(dist, Ein, edges, awr, **_cm_angle(order, mus))
     ref = _cm_reference(Ein, awr, lambda Ep: np.interp(Ep, ex, ep), ex[-1],
-                        angle_pdf, edges, order, breaks=ex[1:-1])
-    assert np.allclose(_normalize(result), ref, rtol=0., atol=1e-6)
+                        angle_pdf, edges, order, mus, breaks=ex[1:-1])
+    _check_cm(result, ref, histogram)
 
 
 @pytest.mark.parametrize('n_particles', [3, 4, 5])
-def test_nbody(n_particles):
+@pytest.mark.parametrize('awr', [8.93, 1.0])
+@pytest.mark.parametrize('histogram', [False, True])
+def test_nbody(n_particles, awr, histogram):
     # N-body phase space: isotropic in the center-of-mass frame, with
     # outgoing energy PDF proportional to sqrt(E') (Emax - E')^(3n/2 - 4),
     # Emax = (Ap - 1) / Ap (A / (A + 1) Ein + Q) (ENDF-6 File 6, law 6)
-    awr, Ein, q_value, total_mass = 8.93, 1.4e7, -2.2e6, 3.0
+    Ein, q_value, total_mass = 1.4e7, -2.2e6, 3.0
     dist = openmc.data.NBodyPhaseSpace(total_mass, n_particles, awr, q_value)
-    edges = np.array([0., 1e5, 1e6, 3e6, 6e6, 2e7])
-    order = 2
-    result = evaluate(dist, Ein, edges, awr, order=order, q_value=q_value)
+    edges, order = CM_EDGES[1], 2
+    mus = CM_MUS if histogram else None
+    result = evaluate(dist, Ein, edges, awr, q_value=q_value,
+                      **_cm_angle(order, mus))
     Emax = (total_mass - 1.) / total_mass * (awr / (awr + 1.) * Ein +
                                              q_value)
     exponent = 1.5 * n_particles - 4.
     ref = _cm_reference(
         Ein, awr, lambda Ep: np.sqrt(Ep) * (Emax - Ep)**exponent, Emax,
-        lambda w, Ep: np.full_like(w, 0.5), edges, order)
-    # The center-of-mass integration uses a fixed Simpson rule in the lab
-    # outgoing energy of each group, which converges slowly at the square
-    # root behavior of the 3-body PDF at Emax (about 2e-6 here)
-    atol = 5e-6 if n_particles == 3 else 1e-6
-    assert np.allclose(_normalize(result), ref, rtol=0., atol=atol)
+        lambda w, Ep: np.full_like(w, 0.5), edges, order, mus)
+    _check_cm(result, ref, histogram)
+
+
+@pytest.mark.parametrize('awr', [55.45, 2.0, 0.5])
+@pytest.mark.parametrize('histogram', [False, True])
+def test_cm_uncorrelated(awr, histogram):
+    # Center-of-mass uncorrelated data whose cosine PDF has a kink at
+    # w = 0.2; with A = 0.5 the lab cosine has a minimum inside the range of
+    # w at low outgoing energies, so a bin boundary is crossed twice
+    ex, ep = np.array([0., 1e6, 5e6]), np.array([1., 1., 0.])
+    ep /= np.sum(0.5 * (ep[1:] + ep[:-1]) * np.diff(ex))
+    edist = openmc.data.ContinuousTabular(
+        np.array([2]), np.array([2]), np.array([1e-5, 2e7]),
+        [_tabular(ex, ep), _tabular(ex, ep)])
+    mx, mp = np.array([-1., 0.2, 1.]), np.array([0.2, 0.9, 0.3])
+    mp /= np.sum(0.5 * (mp[1:] + mp[:-1]) * np.diff(mx))
+    adist = openmc.data.AngleDistribution(
+        [1e-5, 2e7], [_tabular(mx, mp), _tabular(mx, mp)])
+    dist = openmc.data.UncorrelatedAngleEnergy(adist, edist)
+    Ein, edges, order = 1.5e7, CM_EDGES[0], 3
+    mus = CM_MUS if histogram else None
+    result = evaluate(dist, Ein, edges, awr, **_cm_angle(order, mus))
+    ref = _cm_reference(Ein, awr, lambda Ep: np.interp(Ep, ex, ep), ex[-1],
+                        lambda w, Ep: np.interp(w, mx, mp), edges, order,
+                        mus, breaks=ex[1:-1], angle_breaks=mx[1:-1])
+    _check_cm(result, ref, histogram)
+
+
+@pytest.mark.parametrize('histogram', [False, True])
+def test_cm_correlated(histogram):
+    # Center-of-mass correlated data: the cosine PDF of the nearest
+    # tabulated outgoing energy applies, so it changes halfway between them
+    ex = np.array([0., 1e6, 3e6, 4e6])
+    ep = np.array([1., 2., 1., 0.])
+    ep /= np.sum(0.5 * (ep[1:] + ep[:-1]) * np.diff(ex))
+    mx = np.array([-1., -0.5, 1.])
+    tables = [np.array([0.5, 0.5, 0.5]), np.array([0.1, 0.3, 0.7]),
+              np.array([0.9, 0.2, 0.6]), np.array([0.2, 0.4, 0.5])]
+    tables = [p / np.sum(0.5 * (p[1:] + p[:-1]) * np.diff(mx))
+              for p in tables]
+    adists = [_tabular(mx, p) for p in tables]
+    dist = openmc.data.CorrelatedAngleEnergy(
+        np.array([2]), np.array([2]), np.array([1e-5, 2e7]),
+        [_tabular(ex, ep), _tabular(ex, ep)], [adists, adists])
+    awr, Ein, edges, order = 6.0, 7e6, CM_EDGES[1], 3
+    mus = CM_MUS if histogram else None
+
+    def angle_pdf(w, Ep):
+        i = np.argmin(np.abs(ex - Ep))
+        return np.interp(w, mx, tables[i])
+
+    result = evaluate(dist, Ein, edges, awr, **_cm_angle(order, mus))
+    mids = 0.5 * (ex[1:] + ex[:-1])
+    ref = _cm_reference(Ein, awr, lambda Ep: np.interp(Ep, ex, ep), ex[-1],
+                        angle_pdf, edges, order, mus,
+                        breaks=np.concatenate((ex[1:-1], mids)),
+                        angle_breaks=mx[1:-1])
+    _check_cm(result, ref, histogram)
 
 
 def _constant(value):
