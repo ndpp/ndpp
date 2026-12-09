@@ -63,16 +63,16 @@ Now when you re-run your problem, it should report exactly where the program
 failed. If after reading the debug output, you are still unsure why the program
 failed, send inquiries to the NDPP Users Group_.
 
-ERROR: No cross_sections.xml file was specified in ndpp.xml or in the CROSS_SECTIONS environment variable.
-**********************************************************************************************************
+No cross_sections.xml file was given
+************************************
 
-NDPP needs to know where to find cross section data for each nuclide. This
-information is provided by the `cross_sections.xml` file. You need to tell
-NDPP where to find the `cross_sections.xml` file either with the
-`cross_sections` element in ndpp.xml or with the :envvar:`CROSS_SECTIONS`
-environment variable. It is recommended to add a line in your ``.profile``,
-``.bash_profile``, ``.bashrc`` (or equivalent)
-setting the :envvar:`CROSS_SECTIONS` environment variable.
+NDPP needs to know where to find the nuclear data for each library. This
+information is provided by OpenMC's ``cross_sections.xml`` file. You need to
+tell NDPP where to find it, either with the ``cross_sections`` key of the input
+file or with the :envvar:`OPENMC_CROSS_SECTIONS` environment variable. It is
+recommended to add a line in your ``.profile``, ``.bash_profile``, ``.bashrc``
+(or equivalent) setting the :envvar:`OPENMC_CROSS_SECTIONS` environment
+variable.
 
 
 .. _gfortran: http://gcc.gnu.org/wiki/GFortran

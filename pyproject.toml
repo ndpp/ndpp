@@ -17,6 +17,9 @@ dependencies = [
     "h5py",
 ]
 
+[project.scripts]
+ndpp = "ndpp.cli:main"
+
 [project.optional-dependencies]
 test = ["pytest"]
 

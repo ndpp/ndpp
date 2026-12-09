@@ -298,23 +298,14 @@ file.
 Running NDPP
 ------------
 
-Once an NDPP input file has been created (see :ref:`usersguide_input`), you can
-either run the ``ndpp`` executable directly from the directory containing your
-XML input files, or you can specify as a command-line argument the directory containing
-the XML input files. For example, if the path of your NDPP executable is
-``/home/username/ndpp/src/ndpp`` and your XML input files are in the
-directory ``/path/to/somemodel``, one way to run the simulation would be:
+Once an NDPP input file has been created (see :ref:`usersguide_input`), run
+it with the ``ndpp`` command that installing the package provides:
 
 .. code-block:: sh
 
-    cd /path/to/somemodel
-    ndpp
+    ndpp /path/to/somemodel/ndpp.toml
 
-Alternatively, you could run from any directory:
-
-.. code-block:: sh
-
-    ndpp /path/to/someplace
-
-Note that in the latter case, any output files will be placed in the present
-working directory which may be different from ``/path/to/somemodel``.
+Relative paths in the input file are taken relative to the folder that holds
+it, so the command can be run from any directory. To check an input file and
+the nuclear data it names without processing anything, add ``--check``; see
+``ndpp --help`` for the other options.

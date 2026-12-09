@@ -6,6 +6,7 @@ common processing options, and reads and writes the resulting HDF5 library.
 
 """
 
+from collections.abc import Mapping
 from numbers import Integral, Real
 import os
 
@@ -17,7 +18,12 @@ from openmc.data import K_BOLTZMANN, IncidentNeutron, ThermalScattering, \
 from openmc.mgxs import EnergyGroups
 import openmc.checkvalue as cv
 from . import NDPP_VERSION, NDPP_FILETYPE
-from .ndpp import Ndpp, _SCATTER_REPRESENTATION
+from .ndpp import Ndpp, _SCATTER_REPRESENTATION, _THERMAL_INTERPOLATION
+
+
+# Processing options that may differ from library to library
+_LIBRARY_OPTIONS = ('kTs', 'tolerance', 'minimum_relative_threshold',
+                    'freegas_cutoff', 'thermal_interpolation')
 
 
 class NdppLibrary(object):
@@ -57,6 +63,21 @@ class NdppLibrary(object):
     minimum_relative_threshold : float, optional
         The minimum threshold for which outgoing data will be included in the
         output files. Defaults to 1.E-6.
+    thermal_interpolation : {'nearest', 'linear'}, optional
+        How continuous S(a,b) inelastic data is treated between its tabulated
+        incoming energies (see :class:`ndpp.Ndpp`). Defaults to 'nearest'.
+    library_options : dict of str to dict, optional
+        Per-library processing options that replace the library-wide ones,
+        keyed by library name. Each value maps any of 'kTs', 'tolerance',
+        'minimum_relative_threshold', 'freegas_cutoff' and
+        'thermal_interpolation' to the value used for that library only.
+    verbosity : int, optional
+        Amount of progress output: 0 prints nothing, 1 one line per library,
+        and 2 also one line per processed reaction section. Defaults to 1.
+    input_record : str, optional
+        Text that records how this library was requested (the NDPP input
+        file, resolved); it is written as the 'input' attribute of every
+        library group this object writes. Defaults to None (not written).
 
     Attributes
     ----------
@@ -88,22 +109,39 @@ class NdppLibrary(object):
     minimum_relative_threshold : float
         The minimum threshold for which outgoing data will be included in the
         output files.
-    ndpps: Iterable of ndpp.Ndpp
-        Pre-processed data relating to the datasets within `libraries`.
+    thermal_interpolation : {'nearest', 'linear'}
+        How continuous S(a,b) inelastic data is treated between its tabulated
+        incoming energies.
+    library_options : dict of str to dict
+        Per-library processing options, keyed by library name.
+    verbosity : int
+        Amount of progress output (0, 1 or 2).
+    input_record : str or None
+        Text written as the 'input' attribute of every library group.
+    ndpps: list of ndpp.Ndpp
+        Pre-processed data relating to the datasets within `libraries`. The
+        nuclear data of each library is read when this attribute is first
+        accessed; :meth:`process_and_write` instead reads one library at a
+        time, so that only one is in memory when `keep_in_memory` is False.
 
     """
 
     def __init__(self, names, cross_sections_xml, group_structure,
                  scatter_format, order, kTs=None, num_threads=None,
                  tolerance=0.001, freegas_cutoff=None,
-                 minimum_relative_threshold=1.e-6):
+                 minimum_relative_threshold=1.e-6,
+                 thermal_interpolation='nearest', library_options=None,
+                 verbosity=1, input_record=None):
         self.cross_sections_xml = cross_sections_xml
         library = DataLibrary.from_xml(cross_sections_xml)
         filepaths = []
         are_neutron = []
 
         for name in names:
-            item = library.get_by_material(name)
+            # A name is looked up among the neutron libraries first, then
+            # the thermal scattering ones
+            item = library.get_by_material(name, 'neutron') or \
+                library.get_by_material(name, 'thermal')
             if item is not None:
                 # Then we found it
                 filepaths.append(item['path'])
@@ -126,16 +164,54 @@ class NdppLibrary(object):
         self.tolerance = tolerance
         self.freegas_cutoff = freegas_cutoff
         self.minimum_relative_threshold = minimum_relative_threshold
+        self.thermal_interpolation = thermal_interpolation
+        self.library_options = {} if library_options is None else \
+            library_options
+        self.verbosity = verbosity
+        self.input_record = input_record
 
-        self.ndpps = []
-        for name, filepath, is_neutron in zip(self.names, self.filepaths,
-                                              self.are_neutron):
-            self.ndpps.append(Ndpp(
-                name, filepath, is_neutron, self.group_structure,
-                self.scatter_format, self.order, kTs=self.kTs,
-                num_threads=self.num_threads, tolerance=self.tolerance,
-                freegas_cutoff=self.freegas_cutoff,
-                minimum_relative_threshold=self.minimum_relative_threshold))
+        # The Ndpp objects (and with them the nuclear data) are created on
+        # first use, so that a large library list is never all in memory
+        self._ndpps = [None] * len(self.names)
+
+    def _make_ndpp(self, index):
+        """Create the Ndpp object of one library, reading its data.
+
+        Parameters
+        ----------
+        index : int
+            Index of the library in :attr:`names`
+
+        Returns
+        -------
+        ndpp.Ndpp
+            Pre-processor of that library, with the library-wide options
+            replaced by any in :attr:`library_options`
+
+        """
+        name = self.names[index]
+        options = {'kTs': self.kTs, 'tolerance': self.tolerance,
+                   'freegas_cutoff': self.freegas_cutoff,
+                   'minimum_relative_threshold':
+                       self.minimum_relative_threshold,
+                   'thermal_interpolation': self.thermal_interpolation}
+        options.update(self.library_options.get(name, {}))
+        return Ndpp(name, self.filepaths[index], self.are_neutron[index],
+                    self.group_structure, self.scatter_format, self.order,
+                    num_threads=self.num_threads, verbosity=self.verbosity,
+                    **options)
+
+    @property
+    def ndpps(self):
+        for i, ndpp in enumerate(self._ndpps):
+            if ndpp is None:
+                self._ndpps[i] = self._make_ndpp(i)
+        return self._ndpps
+
+    @ndpps.setter
+    def ndpps(self, ndpps):
+        cv.check_iterable_type('ndpps', ndpps, Ndpp)
+        self._ndpps = list(ndpps)
 
     @property
     def cross_sections_xml(self):
@@ -188,6 +264,22 @@ class NdppLibrary(object):
     @property
     def minimum_relative_threshold(self):
         return self._minimum_relative_threshold
+
+    @property
+    def thermal_interpolation(self):
+        return self._thermal_interpolation
+
+    @property
+    def library_options(self):
+        return self._library_options
+
+    @property
+    def verbosity(self):
+        return self._verbosity
+
+    @property
+    def input_record(self):
+        return self._input_record
 
     @property
     def num_groups(self):
@@ -298,6 +390,34 @@ class NdppLibrary(object):
                               minimum_relative_threshold, 0., equality=True)
         self._minimum_relative_threshold = minimum_relative_threshold
 
+    @thermal_interpolation.setter
+    def thermal_interpolation(self, thermal_interpolation):
+        cv.check_value('thermal_interpolation', thermal_interpolation,
+                       _THERMAL_INTERPOLATION)
+        self._thermal_interpolation = thermal_interpolation
+
+    @library_options.setter
+    def library_options(self, library_options):
+        cv.check_type('library_options', library_options, Mapping)
+        for name, options in library_options.items():
+            cv.check_value('library name in library_options', name,
+                           self.names)
+            cv.check_type('options of ' + name, options, Mapping)
+            for key in options:
+                cv.check_value('option of ' + name, key, _LIBRARY_OPTIONS)
+        self._library_options = dict(library_options)
+
+    @verbosity.setter
+    def verbosity(self, verbosity):
+        cv.check_type('verbosity', verbosity, Integral)
+        cv.check_greater_than('verbosity', verbosity, 0, equality=True)
+        self._verbosity = verbosity
+
+    @input_record.setter
+    def input_record(self, input_record):
+        cv.check_type('input_record', input_record, (str, type(None)))
+        self._input_record = input_record
+
     def get_by_name(self, name):
         """Access the NDPP objects by name
 
@@ -338,26 +458,25 @@ class NdppLibrary(object):
 
         """
 
-        # Write the meta-data
-        f = _open_for_writing(self, path, mode)
-
-        for n, ndpp in enumerate(self.ndpps):
-            if mode == 'a' and ndpp.name in f:
-                print("Bypassing " + ndpp.name)
-            else:
-                print("Evaluating " + ndpp.name)
+        with _open_for_writing(self, path, mode) as f:
+            for i, name in enumerate(self.names):
+                if mode == 'a' and name in f:
+                    self._report("Bypassing " + name + " (already in " +
+                                 path + ")")
+                    continue
+                self._report("Evaluating " + name)
+                ndpp = self._ndpps[i]
+                if ndpp is None:
+                    ndpp = self._make_ndpp(i)
                 ndpp.process()
-                ndpp.to_hdf5(f)
-            if not keep_in_memory:
-                self.ndpps[n] = None
-
-        f.close()
+                self._write(f, ndpp)
+                self._ndpps[i] = ndpp if keep_in_memory else None
 
     def process(self):
         """Compute the pre-processed data for every library in memory."""
 
         for ndpp in self.ndpps:
-            print("Evaluating " + ndpp.name)
+            self._report("Evaluating " + ndpp.name)
             ndpp.process()
 
     def export_to_hdf5(self, path='ndpp_lib.h5', mode='a'):
@@ -373,13 +492,31 @@ class NdppLibrary(object):
 
         """
 
-        # Write the meta-data
-        f = _open_for_writing(self, path, mode)
+        with _open_for_writing(self, path, mode) as f:
+            for ndpp in self.ndpps:
+                self._write(f, ndpp)
 
-        for ndpp in self.ndpps:
-            ndpp.to_hdf5(f)
+    def _report(self, message):
+        """Print a progress message about one library, if :attr:`verbosity`
+        asks for it."""
+        if self.verbosity >= 1:
+            print(message, flush=True)
 
-        f.close()
+    def _write(self, f, ndpp):
+        """Write one library's results, with :attr:`input_record` when one
+        is set, to an open library file.
+
+        Parameters
+        ----------
+        f : h5py.File
+            Library file
+        ndpp : ndpp.Ndpp
+            Processed library
+
+        """
+        ndpp.to_hdf5(f)
+        if self.input_record is not None:
+            f[ndpp.name].attrs['input'] = self.input_record
 
     @classmethod
     def from_hdf5(cls, filename=None):
@@ -499,49 +636,12 @@ def _open_for_writing(this, path, mode):
         # Then we need to make sure all the processing parameters match
         # Check filetype and version
         cv.check_filetype_version(f, NDPP_FILETYPE, NDPP_VERSION[0])
-
-        fail = False
-
-        # Get cross section library
-        cross_sections_xml = f.attrs['cross_sections_xml'].decode()
-        if cross_sections_xml != this.cross_sections_xml:
-            fail = True
-
-        group_edges = f['group structure'][()]
-        group_structure = EnergyGroups(group_edges)
-        if group_structure != this.group_structure:
-            fail = True
-
-        scatter_format = f.attrs['scatter_format'].decode()
-        if scatter_format != this.scatter_format:
-            fail = True
-
-        if 'kTs' in f:
-            kTs = f['kTs'][()]
-        else:
-            kTs = None
-        if (kTs is None) != (this.kTs is None) or \
-                (kTs is not None and not np.array_equal(kTs, this.kTs)):
-            fail = True
-
-        tolerance = f.attrs['tolerance']
-        if tolerance != this.tolerance:
-            fail = True
-
-        minimum_relative_threshold = f.attrs['minimum_relative_threshold']
-        if minimum_relative_threshold != this.minimum_relative_threshold:
-            fail = True
-
-        order = f.attrs['order']
-        if order != this.order:
-            fail = True
-
-        if _read_freegas_cutoff(f) != this.freegas_cutoff:
-            fail = True
-
-        if fail:
+        mismatched = _mismatched_options(this, f)
+        if mismatched:
+            f.close()
             raise ValueError("Cannot append to {} since it was written "
-                             "with different parameters".format(path))
+                             "with different {}".format(
+                                 path, ', '.join(mismatched)))
     else:
         f.attrs['filetype'] = np.bytes_('ndpp')
         f.attrs['version'] = np.array(NDPP_VERSION)
@@ -561,3 +661,55 @@ def _open_for_writing(this, path, mode):
             f.attrs['freegas_cutoff'] = this.freegas_cutoff
 
     return f
+
+
+def _mismatched_options(this, f):
+    """The library-wide processing options that differ between a library
+    and an existing library file.
+
+    Parameters
+    ----------
+    this : NdppLibrary
+        Library whose data would be written
+    f : h5py.File
+        Existing library file
+
+    Returns
+    -------
+    list of str
+        Names of the options that differ (empty if the file can be appended
+        to)
+
+    """
+    mismatched = []
+
+    cross_sections_xml = f.attrs['cross_sections_xml'].decode()
+    if cross_sections_xml != this.cross_sections_xml:
+        mismatched.append('cross_sections_xml')
+
+    group_edges = f['group structure'][()]
+    if not np.array_equal(group_edges, this.group_edges):
+        mismatched.append('group structure')
+
+    if f.attrs['scatter_format'].decode() != this.scatter_format:
+        mismatched.append('scatter_format')
+
+    if f.attrs['order'] != this.order:
+        mismatched.append('order')
+
+    kTs = f['kTs'][()] if 'kTs' in f else None
+    if (kTs is None) != (this.kTs is None) or \
+            (kTs is not None and not np.array_equal(kTs, this.kTs)):
+        mismatched.append('kTs')
+
+    if f.attrs['tolerance'] != this.tolerance:
+        mismatched.append('tolerance')
+
+    if f.attrs['minimum_relative_threshold'] != \
+            this.minimum_relative_threshold:
+        mismatched.append('minimum_relative_threshold')
+
+    if _read_freegas_cutoff(f) != this.freegas_cutoff:
+        mismatched.append('freegas_cutoff')
+
+    return mismatched

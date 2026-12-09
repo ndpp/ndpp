@@ -45,6 +45,10 @@ from .thermal import sab_elastic_parts, sab_elastic_energies, \
 # Options for output scatter_formats for scattering angle distributions
 _SCATTER_REPRESENTATION = ['legendre', 'histogram']
 
+# Options for the treatment of continuous S(a,b) inelastic data between its
+# tabulated incoming energies
+_THERMAL_INTERPOLATION = ('nearest', 'linear')
+
 # Maximum Legendre order of the scattering matrices
 _MAX_LEGENDRE_ORDER = 10
 
@@ -127,6 +131,10 @@ class Ndpp(object):
               optional
         Library to process directly; when given, `filepath` and `is_neutron`
         are not used to read data and `filepath` may be None.
+    verbosity : int, optional
+        Amount of progress output: 0 prints nothing, and 2 prints one line
+        per processed reaction section. Defaults to 1, which prints nothing
+        here (an :class:`ndpp.NdppLibrary` prints one line per library).
 
     Attributes
     ----------
@@ -198,6 +206,8 @@ class Ndpp(object):
     minimum_relative_threshold : float
         The minimum threshold for which outgoing data will be included in the
         output files.
+    verbosity : int
+        Amount of progress output (0, 1 or 2).
 
     """
 
@@ -205,7 +215,7 @@ class Ndpp(object):
                  scatter_format, order, kTs=None, num_threads=None,
                  tolerance=0.001, freegas_cutoff=None,
                  minimum_relative_threshold=1.e-6, library=None,
-                 thermal_interpolation='nearest'):
+                 thermal_interpolation='nearest', verbosity=1):
         self.name = name
         self.filepath = filepath
 
@@ -247,6 +257,7 @@ class Ndpp(object):
             self.freegas_cutoff = freegas_cutoff
         self.thermal_interpolation = thermal_interpolation
         self.minimum_relative_threshold = minimum_relative_threshold
+        self.verbosity = verbosity
 
     @property
     def name(self):
@@ -295,6 +306,10 @@ class Ndpp(object):
     @property
     def minimum_relative_threshold(self):
         return self._minimum_relative_threshold
+
+    @property
+    def verbosity(self):
+        return self._verbosity
 
     @property
     def fissionable(self):
@@ -430,7 +445,7 @@ class Ndpp(object):
     @thermal_interpolation.setter
     def thermal_interpolation(self, thermal_interpolation):
         cv.check_value('thermal_interpolation', thermal_interpolation,
-                       ('nearest', 'linear'))
+                       _THERMAL_INTERPOLATION)
         self._thermal_interpolation = thermal_interpolation
 
     @minimum_relative_threshold.setter
@@ -440,6 +455,12 @@ class Ndpp(object):
         cv.check_greater_than('minimum_relative_threshold',
                               minimum_relative_threshold, 0., equality=True)
         self._minimum_relative_threshold = minimum_relative_threshold
+
+    @verbosity.setter
+    def verbosity(self, verbosity):
+        cv.check_type('verbosity', verbosity, Integral)
+        cv.check_greater_than('verbosity', verbosity, 0, equality=True)
+        self._verbosity = verbosity
 
     @fissionable.setter
     def fissionable(self, fissionable):
@@ -492,6 +513,12 @@ class Ndpp(object):
             cv.check_iterable_type('chi_energy', chi_energy, MutableMapping)
         self._chi_energy = chi_energy
 
+    def _report(self, message):
+        """Print a progress message about one reaction section, if
+        :attr:`verbosity` asks for it."""
+        if self.verbosity >= 2:
+            print(message, flush=True)
+
     def process(self):
         """Compute the pre-processed data.
         """
@@ -541,16 +568,16 @@ class Ndpp(object):
         # Only do the inelastic data if it is our 1st time through since
         # it is temperature independent
         if ikT == 0:
-            print('  Processing Inelastic Data')
+            self._report('  Processing Inelastic Data')
             self._compute_inelastic(kT, strT)
 
         # Calculate the scattering data
-        print('  Processing Elastic Data at ' + strT)
+        self._report('  Processing Elastic Data at ' + strT)
         self._compute_elastic(kT, strT)
 
         # Process the fission spectra data
         if self.fissionable:
-            print('  Processing Fission Data at ' + strT)
+            self._report('  Processing Fission Data at ' + strT)
             self._compute_chi(kT, strT)
 
     def _compute_thermal(self, kT, strT):
@@ -569,7 +596,7 @@ class Ndpp(object):
         """
 
         # Calculate the scattering data
-        print('  Processing Thermal Data at ' + strT)
+        self._report('  Processing Thermal Data at ' + strT)
 
         # Create our mu_bins (which we do not need if doing legendre)
         if self.scatter_format == 'legendre':
