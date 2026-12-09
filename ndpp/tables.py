@@ -20,6 +20,7 @@ import openmc.data
 import openmc.stats
 
 from . import _core
+from ._arrays import as_float64, as_int64
 from .distributions import as_angular_tabular, interpolation_code
 from .thermal import IE_POINTS, IE_WEIGHTS
 
@@ -116,7 +117,7 @@ def kalbach_mann_table(dist):
             'Kalbach-Mann slope and precompound fraction on different '
             'outgoing energy grids')
     return _core.KalbachMannTable(
-        np.ascontiguousarray(dist.energy, dtype=np.float64),
+        as_float64(dist.energy),
         tabular_set(dist.energy_out), tabulated1d_set(dist.slope),
         tabulated1d_set(dist.precompound))
 
@@ -191,7 +192,7 @@ def correlated_table(dist):
     else:
         mu_type = _core.ADIST_TABULAR
     return _core.CorrelatedTable(
-        np.ascontiguousarray(dist.energy, dtype=np.float64),
+        as_float64(dist.energy),
         tabular_set(dist.energy_out), mu_offset, tabular_set(mus), mu_type)
 
 
@@ -239,7 +240,7 @@ def uncorrelated_table(dist):
 
     angle_energy, adist = _angle_tables(dist.angle)
     return _core.UncorrelatedTable(
-        np.ascontiguousarray(edist.energy, dtype=np.float64),
+        as_float64(edist.energy),
         tabular_set(edist.energy_out), histogram, angle_energy, adist)
 
 
@@ -284,8 +285,7 @@ def _angle_tables(angle):
     if len(mus) < 2:
         raise UnsupportedDataError(
             'cosine distributions at a single incoming energy')
-    return np.ascontiguousarray(angle.energy, dtype=np.float64), \
-        tabular_set(mus)
+    return as_float64(angle.energy), tabular_set(mus)
 
 
 def twobody_tar_table(dist, awr, q_value):
@@ -396,11 +396,9 @@ def _store(key, dist, table):
 
 def _tabulated1d(f):
     """An openmc.data.Tabulated1D as ndpp._core.Tabulated1D."""
-    return _core.Tabulated1D(
-        np.ascontiguousarray(f.x, dtype=np.float64),
-        np.ascontiguousarray(f.y, dtype=np.float64),
-        np.ascontiguousarray(f.breakpoints, dtype=np.int64),
-        np.ascontiguousarray(f.interpolation, dtype=np.int64))
+    return _core.Tabulated1D(as_float64(f.x), as_float64(f.y),
+                             as_int64(f.breakpoints),
+                             as_int64(f.interpolation))
 
 
 def function1d(f):
@@ -424,9 +422,7 @@ def function1d(f):
         # numpy evaluates a Polynomial at off + scl * x, then by Horner's
         # rule
         off, scl = np.polynomial.polyutils.mapparms(f.domain, f.window)
-        return _core.Function1D(np.ascontiguousarray(f.coef,
-                                                     dtype=np.float64),
-                                float(off), float(scl))
+        return _core.Function1D(as_float64(f.coef), float(off), float(scl))
     return None
 
 
@@ -634,8 +630,8 @@ def thermal_elastic(xs, dist):
             raise UnsupportedDataError(
                 f'coherent elastic cross sections of type {type(xs).__name__}')
         return _core.ThermalElastic.coherent(
-            np.ascontiguousarray(xs.bragg_edges, dtype=np.float64),
-            np.ascontiguousarray(xs.factors, dtype=np.float64))
+            as_float64(xs.bragg_edges),
+            as_float64(xs.factors))
     elif isinstance(dist, openmc.data.IncoherentElasticAEDiscrete):
         mu_out = np.asarray(dist.mu_out, dtype=np.float64)
         if type(xs) is not openmc.data.Tabulated1D or mu_out.ndim != 2 or \
@@ -712,7 +708,7 @@ def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
                 'energy')
         return _core.ThermalTable(
             _tabulated1d(inelastic_xs), True, empty, empty, empty, 1,
-            np.ascontiguousarray(energy, dtype=np.float64),
+            as_float64(energy),
             np.ascontiguousarray(tables.ravel()), bool(nearest), elastic,
             float(energy_max))
     Eout_data, mu_data, wgt = (np.asarray(a, dtype=np.float64)

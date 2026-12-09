@@ -62,6 +62,7 @@ allocation) so that they map directly onto a GPU; this module builds them from O
 import numpy as np
 
 from . import _core
+from ._arrays import as_float64
 
 # Largest number of cosine bins (or Legendre moments) supported, for callers
 MAX_BINS = _core.FREEGAS_MAX_MOMENTS
@@ -141,7 +142,7 @@ def freegas_histogram(Ein, awr, kT, Eouts, mus, tolerance=1.e-8, cm_mu=None,
         they sum to one
 
     """
-    mus = np.ascontiguousarray(mus, dtype=np.float64)
+    mus = as_float64(mus)
     if len(mus) < 2 or len(mus) - 1 > MAX_BINS:
         raise ValueError(f"Number of cosine bins must be in [1, {MAX_BINS}]")
     result = _groups(Ein, awr, kT, Eouts, len(mus) - 1, mus, tolerance,
@@ -157,12 +158,12 @@ def _groups(Ein, awr, kT, Eouts, n_moments, mus, tolerance, cm_mu, cm_pdf,
     if cm_mu is None:
         cm_mu = cm_pdf = _EMPTY
     else:
-        cm_mu = np.ascontiguousarray(cm_mu, dtype=np.float64)
-        cm_pdf = np.ascontiguousarray(cm_pdf, dtype=np.float64)
+        cm_mu = as_float64(cm_mu)
+        cm_pdf = as_float64(cm_pdf)
         if cm_interpolation not in ('linear-linear', 'histogram'):
             raise ValueError(f"Unsupported interpolation "
                              f"'{cm_interpolation}'")
     return _core.freegas_groups(
-        Ein, awr, kT, np.ascontiguousarray(Eouts, dtype=np.float64),
+        Ein, awr, kT, as_float64(Eouts),
         n_moments, mus, tolerance, cm_mu, cm_pdf,
         cm_interpolation == 'histogram')

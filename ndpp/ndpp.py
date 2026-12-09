@@ -34,6 +34,7 @@ from openmc.mgxs import EnergyGroups
 import openmc.checkvalue as cv
 from .sparsescatter import *
 from . import _core
+from ._arrays import as_float64
 from .tables import UnsupportedDataError, reaction_table, chi_table, \
     check_free_gas_angles, compiled_table, thermal_table, \
     _tabulated1d as tabulated1d
@@ -579,7 +580,7 @@ class Ndpp(object):
         table, Ein_grid = self._thermal_table(kT, strT, mu_bins)
         section = self._run_section(
             _core.process_thermal, 'thermal scattering', table,
-            np.ascontiguousarray(Ein_grid, dtype=np.float64),
+            as_float64(Ein_grid),
             self.tolerance, self.minimum_relative_threshold,
             max(self.num_threads, 1),
             self._core_settings(mu_bins, None, None, kT, 0.))
@@ -711,9 +712,9 @@ class Ndpp(object):
         order = self.order if fmt == 'legendre' else 0
         return self._run_section(
             _core.integrate_tables, 'thermal inelastic scattering', table,
-            np.ascontiguousarray(energy, dtype=np.float64), False, 0.,
+            as_float64(energy), False, 0.,
             max(self.num_threads, 1),
-            np.ascontiguousarray(self.group_edges, dtype=np.float64),
+            as_float64(self.group_edges),
             fmt == 'legendre', order, mu_bins, None, None,
             self.library.atomic_weight_ratio, kT, 0., FREEGAS_TOLERANCE)
 
@@ -777,7 +778,7 @@ class Ndpp(object):
             legendre = self.scatter_format == 'legendre'
             order = self.order if legendre else 0
         return _core.Settings(
-            np.ascontiguousarray(self.group_edges, dtype=np.float64),
+            as_float64(self.group_edges),
             legendre, order, mu_bins, mus_grid, wgts,
             float(self.library.atomic_weight_ratio), kT, freegas_cutoff,
             FREEGAS_TOLERANCE)
@@ -868,7 +869,7 @@ class Ndpp(object):
             table = reaction_table(rxn, rxn.products[0], rxn.xs[strT], awr)
             section = self._run_section(
                 _core.process_elastic, 'elastic scattering', table,
-                np.ascontiguousarray(Ein_grid, dtype=np.float64),
+                as_float64(Ein_grid),
                 self.tolerance, self.minimum_relative_threshold,
                 max(self.num_threads, 1),
                 self._core_settings(mu_bins, mus_grid, wgts, kT,
@@ -969,7 +970,7 @@ class Ndpp(object):
             _core.process_inelastic, 'inelastic scattering', tables,
             np.array(job_group, dtype=np.int64),
             np.array(job_reaction, dtype=np.int64), offset.astype(np.int64),
-            np.ascontiguousarray(np.concatenate(grids), dtype=np.float64),
+            as_float64(np.concatenate(grids)),
             self.tolerance, self.minimum_relative_threshold,
             max(self.num_threads, 1),
             self._core_settings(mu_bins, mus_grid, wgts, kT, 0.))
@@ -1044,8 +1045,8 @@ class Ndpp(object):
         section = self._run_section(
             _core.process_chi, 'fission spectrum', tables,
             [tabulated1d(x) for x in xs_funcs], offset.astype(np.int64),
-            np.ascontiguousarray(np.concatenate(grids), dtype=np.float64),
-            np.ascontiguousarray(xs_grid, dtype=np.float64),
+            as_float64(np.concatenate(grids)),
+            as_float64(xs_grid),
             self.tolerance, self.minimum_relative_threshold,
             max(self.num_threads, 1),
             self._core_settings(None, None, None, kT, self.freegas_cutoff,
