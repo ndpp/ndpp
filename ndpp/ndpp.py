@@ -7,19 +7,19 @@ matrices (as Legendre moments or angular histograms) and the fission energy
 spectra (total, prompt, and per-delayed-group) needed to tally multi-group
 cross sections with continuous-energy transport.
 
-The incoming energy grid is built by
-:func:`ndpp.evaluators.linearizer_wrapper`, which adds points until the
-processed data can be linearly interpolated to within the requested tolerance.
-The incoming energy range is split into subdomains that are processed in
-parallel with :class:`multiprocessing.Pool`.
+Python only gathers the data from :mod:`openmc.data` (see
+:mod:`ndpp.tables`) and builds the initial incoming energy grids. Each
+section (elastic, inelastic, fission spectra, thermal scattering) is then
+computed by one call to the C++ core (:mod:`ndpp._core`), which refines the
+grid until the results can be interpolated linearly to within the requested
+tolerance, using OpenMP threads. Data that the C++ core cannot represent
+raises :class:`ndpp.tables.UnsupportedDataError`.
 
 """
 
 from collections.abc import MutableMapping
-import multiprocessing
 import os
 from numbers import Integral, Real
-from functools import reduce
 
 import numpy as np
 import h5py
@@ -32,23 +32,28 @@ from openmc.data.neutron import IncidentNeutron
 from openmc.data.thermal import ThermalScattering
 from openmc.mgxs import EnergyGroups
 import openmc.checkvalue as cv
-from .evaluators import *
-from .evaluators import _sab_table
-from .twobody_fgk import set_freegas_method
 from .sparsescatter import *
 from . import _core
-from . import evaluators as _evaluators
-from .tables import reaction_table, chi_table, compiled_table, \
-    thermal_table, _tabulated1d as tabulated1d
-from .twobody_fgk import freegas_uses_cxs
-from .integrators import _FREEGAS_TOLERANCE
+from ._arrays import as_float64
+from .tables import UnsupportedDataError, reaction_table, chi_table, \
+    check_free_gas_angles, compiled_table, thermal_table, \
+    _tabulated1d as tabulated1d
+from .thermal import sab_elastic_parts, sab_elastic_energies, \
+    sab_table_breakpoints
 
 
 # Options for output scatter_formats for scattering angle distributions
 _SCATTER_REPRESENTATION = ['legendre', 'histogram']
 
-# Options for methods to use when calculating the free-gas scattering kernel
-_FREEGAS_METHODS = ['cxs', 'doppler']
+# Maximum Legendre order of the scattering matrices
+_MAX_LEGENDRE_ORDER = 10
+
+# Maximum number of histogram bins of the scattering matrices (the C++ core
+# carries at most this many moments or bins on the stack)
+_MAX_HISTOGRAM_BINS = 32
+
+# Relative tolerance of the free-gas kernel's adaptive integration
+FREEGAS_TOLERANCE = 1.e-7
 
 # Fission reaction channel number
 _FISSION_MTS = set([18] + [mt for mt in SUM_RULES[18]])
@@ -60,7 +65,7 @@ _INELASTIC_MTS = set([mt for mt in SUM_RULES[3] if mt != 27] +
 # Elastic scattering reaction channel number
 _ELASTIC_MT = 2
 
-# Number of incoming energy domain subdivisions for parallelizations
+# Number of points per interval of the initial incoming energy grids
 _NUM_ENERGY_SUBDIV = 32
 
 # Low energy point to use to avoid division by zero (if 0 energy was used)
@@ -68,32 +73,6 @@ _LOW_ENERGY = 1.e-5
 
 # Number of Lagrange interpolation points for kernel quadrature integration
 _K_LAGRANGE = 20
-
-
-def _pool(processes):
-    """Return a process pool that forks its workers where possible.
-
-    Since Python 3.14 the default start method on Linux is 'forkserver',
-    whose workers re-import their modules. Forking instead lets the workers
-    share the parent's state: callers need no ``if __name__ == '__main__'``
-    guard, and changes made at run time (such as the fixed incoming energy
-    grid of the regression tests) apply in the workers too. Platforms without
-    'fork' (Windows) use their default method.
-
-    Parameters
-    ----------
-    processes : int
-        Number of worker processes
-
-    Returns
-    -------
-    multiprocessing.pool.Pool
-        The pool
-
-    """
-    if 'fork' in multiprocessing.get_all_start_methods():
-        return multiprocessing.get_context('fork').Pool(processes)
-    return multiprocessing.Pool(processes)
 
 
 class Ndpp(object):
@@ -118,7 +97,8 @@ class Ndpp(object):
         a histogram scatter_format with a number of bins defined by the order
         parameter.
     order : int
-        Either the Legendre expansion order or the number of histogram bins.
+        Either the Legendre expansion order (at most 10) or the number of
+        histogram bins (at most 32).
     kTs : Iterable of float, optional
         Subset of temperatures of the target nuclide to process from the
         `library`. The temperatures have units of eV. Default is to process all
@@ -134,16 +114,6 @@ class Ndpp(object):
         Multiplier of temperature in which the free-gas kernel is applied;
         defaults to 400 unless the `library` is for H-1, then a large value is
         used so all energies are treated with this method.
-    freegas_method : {'cxs' or 'doppler'}, optional
-        The method to be used for the cross section of the target. If `cxs` is
-        provided, the constant cross-section free-gas kernel will be used. If
-        `doppler` is provided, then the cross section variation is included in
-        the free-gas kernel. The `doppler` method can only be used if `0K`
-        elastic scattering data is present in the `library`. Defaults to `cxs`.
-        With `cxs`, the kernel (including anisotropic center-of-mass
-        scattering) is integrated to near machine precision by
-        :mod:`ndpp.freegas_sab`; with `doppler`, or angular data that is not
-        tabulated, the method of Sanchez, Previti, and Mostacci is used.
     thermal_interpolation : {'nearest', 'linear'}, optional
         How continuous S(a,b) inelastic data is treated between its tabulated
         incoming energies. Each table is integrated once; 'nearest' uses the
@@ -219,12 +189,6 @@ class Ndpp(object):
         Incoming energy grid for the fission spectra data (in eV)
     freegas_cutoff : float
         Multiplier of temperature in which the free-gas kernel is applied.
-    freegas_method : {'cxs' or 'doppler'}
-        The method to be used for the cross section of the target. If `cxs` is
-        provided, the constant cross-section free-gas kernel will be used. If
-        `doppler` is provided, then the cross section variation is included in
-        the free-gas kernel. The `doppler` method can only be used if `0K`
-        elastic scattering data is present in the `library`.
     thermal_interpolation : {'nearest', 'linear'}
         How continuous S(a,b) inelastic data is treated between its tabulated
         incoming energies. Each table is integrated once; 'nearest' uses the
@@ -239,7 +203,7 @@ class Ndpp(object):
 
     def __init__(self, name, filepath, is_neutron, group_structure,
                  scatter_format, order, kTs=None, num_threads=None,
-                 tolerance=0.001, freegas_cutoff=None, freegas_method='cxs',
+                 tolerance=0.001, freegas_cutoff=None,
                  minimum_relative_threshold=1.e-6, library=None,
                  thermal_interpolation='nearest'):
         self.name = name
@@ -281,7 +245,6 @@ class Ndpp(object):
                 self.freegas_cutoff = 400.
         else:
             self.freegas_cutoff = freegas_cutoff
-        self.freegas_method = freegas_method
         self.thermal_interpolation = thermal_interpolation
         self.minimum_relative_threshold = minimum_relative_threshold
 
@@ -324,10 +287,6 @@ class Ndpp(object):
     @property
     def freegas_cutoff(self):
         return self._freegas_cutoff
-
-    @property
-    def freegas_method(self):
-        return self._freegas_method
 
     @property
     def thermal_interpolation(self):
@@ -428,9 +387,12 @@ class Ndpp(object):
         cv.check_type('order', order, Integral)
         if self.scatter_format == 'legendre':
             cv.check_greater_than('order', order, 0, equality=True)
-            cv.check_less_than('order', order, 10, equality=True)
+            cv.check_less_than('order', order, _MAX_LEGENDRE_ORDER,
+                               equality=True)
         elif self.scatter_format == 'histogram':
             cv.check_greater_than('order', order, 0, equality=False)
+            cv.check_less_than('order', order, _MAX_HISTOGRAM_BINS,
+                               equality=True)
         self._order = order
 
     @kTs.setter
@@ -464,12 +426,6 @@ class Ndpp(object):
         cv.check_greater_than('freegas_cutoff', freegas_cutoff, 0.,
                               equality=True)
         self._freegas_cutoff = freegas_cutoff
-
-    @freegas_method.setter
-    def freegas_method(self, freegas_method):
-        cv.check_value('freegas_method', freegas_method,
-                       _FREEGAS_METHODS)
-        self._freegas_method = freegas_method
 
     @thermal_interpolation.setter
     def thermal_interpolation(self, thermal_interpolation):
@@ -600,13 +556,8 @@ class Ndpp(object):
     def _compute_thermal(self, kT, strT):
         """Compute the pre-processed data for ThermalScattering data.
 
-        Incoherent inelastic data is processed with either the discrete
-        (equiprobable outgoing energy and cosine) or the continuous
-        (correlated energy-angle) evaluator, depending on the representation
-        in the library. Elastic data may be coherent, incoherent, or both
-        (see :func:`ndpp.evaluators.sab_elastic_parts`). The results are
-        stored in :attr:`elastic` and :attr:`elastic_energy` and in
-        :attr:`inelastic` and :attr:`inelastic_energy`, keyed by `strT`.
+        The results are stored in :attr:`elastic` and :attr:`elastic_energy`,
+        keyed by `strT`.
 
         Parameters
         ----------
@@ -619,6 +570,50 @@ class Ndpp(object):
 
         # Calculate the scattering data
         print('  Processing Thermal Data at ' + strT)
+
+        # Create our mu_bins (which we do not need if doing legendre)
+        if self.scatter_format == 'legendre':
+            mu_bins = None
+        else:
+            mu_bins = np.linspace(-1, 1, self.num_angle + 1, endpoint=True)
+
+        table, Ein_grid = self._thermal_table(kT, strT, mu_bins)
+        section = self._run_section(
+            _core.process_thermal, 'thermal scattering', table,
+            as_float64(Ein_grid),
+            self.tolerance, self.minimum_relative_threshold,
+            max(self.num_threads, 1),
+            self._core_settings(mu_bins, None, None, kT, 0.))
+        self.elastic_energy[strT] = section[0]
+        self.elastic[strT] = SparseScatters(_sparse_scatters(section))
+
+    def _thermal_table(self, kT, strT, mu_bins):
+        """The C++ table of the thermal scattering data at one temperature,
+        and the initial incoming energy grid on which it is processed.
+
+        Incoherent inelastic data is either discrete (equiprobable outgoing
+        energies and cosines) or continuous (correlated energy-angle data,
+        integrated once at each tabulated incoming energy). Elastic data may
+        be coherent, incoherent, or both (see
+        :func:`ndpp.thermal.sab_elastic_parts`).
+
+        Parameters
+        ----------
+        kT : float
+            Temperature of the moderator in eV
+        strT : str
+            Temperature string (e.g., '294K') used to index the library
+        mu_bins : numpy.ndarray of float or None
+            Cosine bin boundaries for the histogram representation
+
+        Returns
+        -------
+        table : ndpp._core.ThermalTable
+            The data
+        Ein_grid : numpy.ndarray of float
+            Initial incoming energy grid in eV
+
+        """
 
         # store a short hand to the library itself
         lib = self.library
@@ -633,13 +628,10 @@ class Ndpp(object):
         else:
             elastic_parts = []
 
-        # This method will generate the incoming energy grid according so that
-        # the requested tolerance will be met. To use this we only need to
-        # divide the solution space in to enough pieces that we can adequately
-        # parallelize over it while also keeping in mind the desire to evenly
-        # distribute the work.
-
-        # Begin by setting the intervals to evaluate
+        # The initial incoming energy grid: _NUM_ENERGY_SUBDIV points in each
+        # interval between the ends of the tabulated data and the group
+        # boundaries; the C++ driver refines it until the results can be
+        # interpolated linearly to within the tolerance
         xs_range = [inelastic_xs.x[0], inelastic_xs.x[-1]]
         for xs, _ in elastic_parts:
             elastic_Ein = sab_elastic_energies(xs)
@@ -648,50 +640,20 @@ class Ndpp(object):
                 xs_range.append(elastic_Ein[-1])
         Ein_intervals = np.clip(xs_range, self.group_edges[0],
                                 self.group_edges[-1])
-
-        # Add in the group boundaries
-        Ein_intervals = np.append(Ein_intervals, self.group_edges)
-
-        # Remove duplicates and make sure all the numbers in the right order
-        Ein_intervals = np.unique(Ein_intervals)
-        Ein_intervals.sort()
-
-        # Now parse through every threshold interval and, if the interval
-        # has any width, add the grid points
-        for e, (Ein_low, Ein_high) in enumerate(zip(Ein_intervals[:-1],
-                                                    Ein_intervals[1:])):
-            grid = np.geomspace(Ein_low, Ein_high,
-                                num=(_NUM_ENERGY_SUBDIV + 1), endpoint=False)
-            # Add the grid to our running Ein_grid
-            if e == 0:
-                Ein_grid = grid
-            else:
-                Ein_grid = np.concatenate((Ein_grid, grid))
-        # Finally add the very last interval point (since endpoint=False above)
-        Ein_grid = np.concatenate((Ein_grid, [Ein_intervals[-1]]))
-
-        # Create our mu_bins (which we do not need if doing legendre)
-        if self.scatter_format == 'legendre':
-            mu_bins = None
-        else:
-            mu_bins = np.linspace(-1, 1, self.num_angle + 1, endpoint=True)
-
-        # Set up the arguments for our elastic S(a,b) integration routine
-        # These have to be aggregated into a tuple to support our usage of
-        # the multiprocessing pool
-        if elastic_parts:
-            elastic_args = (self.num_groups, self.num_angle,
-                            self.scatter_format, self.group_edges,
-                            elastic_parts, mu_bins, lib.energy_max)
-        else:
-            elastic_args = ()
+        Ein_intervals = np.unique(np.append(Ein_intervals, self.group_edges))
+        grids = [np.geomspace(lo, hi, num=_NUM_ENERGY_SUBDIV + 1,
+                              endpoint=False)
+                 for lo, hi in zip(Ein_intervals[:-1], Ein_intervals[1:])]
+        Ein_grid = np.concatenate(grids + [[Ein_intervals[-1]]])
 
         if isinstance(inelastic_dist,
                       openmc.data.IncoherentInelasticAEDiscrete):
             mu_data = np.asarray(inelastic_dist.mu_out)
             Eout_data = np.asarray(inelastic_dist.energy_out)
 
-            # Build weighting scheme
+            # Weights of each outgoing energy and cosine, as OpenMC samples
+            # them: with skewed data, the first and last two outgoing
+            # energies are less likely
             wgt = np.ones(mu_data.shape[1])
             if inelastic_dist.skewed:
                 wgt[0] = 0.1
@@ -701,29 +663,17 @@ class Ndpp(object):
                 wgt /= (np.sum(wgt) * mu_data.shape[2])
             else:
                 wgt /= (mu_data.shape[1] * mu_data.shape[2])
-
-            # Set up the arguments for our inelastic S(a,b) integration routine
-            # These have to be aggregated into a tuple to support our usage of
-            # the multiprocessing pool
-            inelastic_args = (self.num_groups, self.num_angle,
-                              self.scatter_format, self.group_edges, Eout_data,
-                              mu_data, mu_bins, wgt, inelastic_xs)
-            inelastic_distribution = False
+            thermal_args = (Eout_data, mu_data, wgt)
+            continuous = False
         else:
-            # Continuous (correlated) representation. Integrate each tabulated
-            # incoming energy once, with the integrate(...) routine used for
-            # IncidentNeutron data; other incoming energies use those results
-            # (see evaluators.sab_table_results)
+            # Continuous (correlated) representation: each tabulated incoming
+            # energy is integrated once, as IncidentNeutron data is; other
+            # incoming energies use those results
             energy = np.asarray(inelastic_dist.energy, dtype=float)
-            table_args = [(E, inelastic_dist, self.group_edges,
-                           self.scatter_format, False,
-                           self.library.atomic_weight_ratio, 0., kT, 0.,
-                           mu_bins, self.order, None) for E in energy]
-            tables = self._sab_tables(inelastic_dist, energy, kT, mu_bins,
-                                      table_args)
+            tables = self._sab_tables(inelastic_dist, energy, kT, mu_bins)
             nearest = (self.thermal_interpolation == 'nearest')
-            inelastic_args = (energy, np.array(tables), nearest, inelastic_xs)
-            inelastic_distribution = True
+            thermal_args = (energy, tables, nearest)
+            continuous = True
 
             # The incoming energy grid must hold the kinks or jumps between
             # tables
@@ -731,74 +681,13 @@ class Ndpp(object):
             breaks = breaks[(breaks > Ein_grid[0]) & (breaks < Ein_grid[-1])]
             Ein_grid = np.unique(np.concatenate((Ein_grid, breaks)))
 
-        # Set the arguments for our linearize function, except dont yet include
-        # the Ein grid points (the first argument), since that will be
-        # dependent upon the thread's work
-        linearize_args = (do_sab, (elastic_args, inelastic_args,
-                                   inelastic_distribution),
-                          self.tolerance, self.minimum_relative_threshold,
-                          self.scatter_format)
+        table = thermal_table(inelastic_xs, thermal_args, continuous,
+                              elastic_parts, lib.energy_max)
+        return table, Ein_grid
 
-        inputs = [(Ein_grid[e: e + 2],) + linearize_args
-                  for e in range(len(Ein_grid) - 1)]
-
-        # Use the C++ driver when all of the data has a C++ representation
-        out = None
-        if self._use_core_sections:
-            if inelastic_distribution:
-                thermal_args = inelastic_args[:3]
-            else:
-                thermal_args = (Eout_data, mu_data, wgt)
-            table = thermal_table(inelastic_xs, thermal_args,
-                                  inelastic_distribution, elastic_parts,
-                                  lib.energy_max)
-            if table is not None:
-                try:
-                    section = _core.process_thermal(
-                        table,
-                        np.ascontiguousarray(Ein_grid, dtype=np.float64),
-                        self.tolerance, self.minimum_relative_threshold,
-                        max(self.num_threads, 1),
-                        self._core_settings(mu_bins, None, None, kT, 0.))
-                except (_core.DriverUnsupported, ValueError):
-                    pass
-                else:
-                    self.elastic_energy[strT] = section[0]
-                    self.elastic[strT] = SparseScatters(
-                        _sparse_scatters(section))
-                    return
-        grid, results = self._linearize_python(inputs)
-
-        # Now lets combine our grids together
-        Ein_grid = np.concatenate(grid)
-        results = np.concatenate(results)
-
-        # Remove the non-unique entries obtained since the linearizer
-        # includes the endpoints of each bracketed region
-        Ein_grid, unique_indices = np.unique(Ein_grid, return_index=True)
-        results = results[unique_indices, ...]
-
-        # Normalize results to remove the cross section dependence and
-        # any numerical errors
-        for e in range(len(Ein_grid)):
-            if self.scatter_format == 'legendre':
-                divisor = np.sum(results[e][:, 0], axis=0)
-            else:
-                divisor = np.sum(results[e][:, :], axis=(0, 1))
-            if divisor > 0.:
-                results[e] = results[e] / divisor
-
-        self.elastic_energy[strT] = Ein_grid
-        self.elastic[strT] = results
-        self.elastic[strT] = SparseScatters(self.elastic[strT])
-
-    def _sab_tables(self, dist, energy, kT, mu_bins, table_args):
+    def _sab_tables(self, dist, energy, kT, mu_bins):
         """Integrate continuous S(a,b) inelastic data at each tabulated
-        incoming energy, as :func:`ndpp.evaluators._sab_table` does.
-
-        The C++ core (:func:`ndpp._core.integrate_tables`) is used when the
-        distribution has a C++ table; otherwise the Python integration runs,
-        in a process pool if :attr:`num_threads` is positive.
+        incoming energy (:func:`ndpp._core.integrate_tables`).
 
         Parameters
         ----------
@@ -810,152 +699,52 @@ class Ndpp(object):
             Temperature of the moderator in eV
         mu_bins : numpy.ndarray of float or None
             Cosine bin boundaries for the histogram representation
-        table_args : list of tuple
-            Arguments of :func:`ndpp.evaluators._sab_table` for each energy
 
         Returns
         -------
-        list or numpy.ndarray of numpy.ndarray of float
-            Normalized results at each energy, indexed by [outgoing group,
-            order or angular bin]
+        numpy.ndarray of float
+            Normalized results at each energy, indexed by [table, outgoing
+            group, order or angular bin]
 
         """
         table = compiled_table(dist)
-        if table is not None:
-            fmt = self.scatter_format
-            order = self.order if fmt == 'legendre' else 0
-            try:
-                return _core.integrate_tables(
-                    table, np.ascontiguousarray(energy, dtype=np.float64),
-                    False, 0., max(self.num_threads, 1),
-                    np.ascontiguousarray(self.group_edges, dtype=np.float64),
-                    fmt == 'legendre', order, mu_bins, None, None,
-                    self.library.atomic_weight_ratio, kT, 0.,
-                    freegas_uses_cxs(), _FREEGAS_TOLERANCE)
-            except (_core.DriverUnsupported, ValueError):
-                pass
-        if self.num_threads < 1:
-            return [_sab_table(a) for a in table_args]
-        with _pool(self.num_threads) as p:
-            return p.map(_sab_table, table_args)
+        fmt = self.scatter_format
+        order = self.order if fmt == 'legendre' else 0
+        return self._run_section(
+            _core.integrate_tables, 'thermal inelastic scattering', table,
+            as_float64(energy), False, 0.,
+            max(self.num_threads, 1),
+            as_float64(self.group_edges),
+            fmt == 'legendre', order, mu_bins, None, None,
+            self.library.atomic_weight_ratio, kT, 0., FREEGAS_TOLERANCE)
 
-    def _linearize(self, inputs, func_args, chi=False):
-        """Tabulate a reaction product on adaptive incoming energy grids.
-
-        The C++ driver (:func:`ndpp._core.linearize_reaction`) is used when
-        all of the reaction's data has a C++ representation (see
-        :func:`ndpp.tables.reaction_table`) and the adaptive linearizer is in
-        use; otherwise, or if it cannot evaluate some incoming energy,
-        :func:`linearizer_wrapper` is run for each interval, in a process
-        pool if :attr:`num_threads` is positive. Both give the same
-        results.
-
-        Parameters
-        ----------
-        inputs : list of tuple
-            Arguments of :func:`linearizer_wrapper` for each interval of the
-            initial grid
-        func_args : tuple
-            Arguments of :func:`do_by_rxn` (or of :func:`do_chi`) after the
-            incoming energy
-        chi : bool, optional
-            Whether the results are fission spectra (:func:`do_chi`)
-
-        Returns
-        -------
-        list of numpy.ndarray of float
-            Incoming energies of each interval (or of all, concatenated)
-        list of numpy.ndarray of SparseScatter
-            Results at those energies
-
-        """
-        adaptive = _evaluators._linearizer is _evaluators.ADAPTIVE_LINEARIZER
-        table = None
-        if chi:
-            awr, rxn, _, kT, _, n_delayed = func_args
-            if adaptive:
-                table = chi_table(rxn, awr, n_delayed)
-            # do_chi integrates over all cosines, with the free-gas cutoff
-            # (not scaled by kT) passed as is
-            fmt, order, mus_grid, wgts = 'histogram', 0, None, None
-            mu_bins = np.array([-1., 1.])
-            freegas_cutoff = self.freegas_cutoff
-            run = _core.linearize_chi
-        else:
-            awr, rxn, product, _, kT, mu_bins, xs_func, freegas_cutoff, \
-                mus_grid, wgts = func_args
-            if adaptive:
-                table = reaction_table(rxn, product, xs_func, awr)
-            fmt = self.scatter_format
-            order = self.order if fmt == 'legendre' else 0
-            run = _core.linearize_reaction
-        if table is not None:
-            out = self._linearize_compiled(
-                run, table, inputs, fmt, order, mu_bins, mus_grid, wgts, awr,
-                kT, freegas_cutoff)
-            if out is not None:
-                return out
-        return self._linearize_python(inputs)
-
-    def _linearize_compiled(self, run, table, inputs, fmt, order, mu_bins,
-                            mus_grid, wgts, awr, kT, freegas_cutoff):
-        """Tabulate a table of the C++ driver on adaptive incoming energy
-        grids.
+    def _run_section(self, run, what, *args):
+        """Run a C++ section driver, naming the library and the section in
+        the error if the C++ core cannot evaluate the data.
 
         Parameters
         ----------
         run : callable
-            :func:`ndpp._core.linearize_reaction`, ``linearize_chi`` or
-            ``linearize_thermal``
-        table : object
-            The C++ table that `run` takes
-        inputs : list of tuple
-            Arguments of :func:`linearizer_wrapper` for each interval of the
-            initial grid; only the intervals are used
-        fmt : {'legendre', 'histogram'}
-            Representation of the angular dependence
-        order : int
-            Legendre order (ignored for histograms)
-        mu_bins : numpy.ndarray of float or None
-            Cosine bin boundaries for the histogram representation
-        mus_grid : numpy.ndarray of float or None
-            Cosines of the Legendre quadrature
-        wgts : numpy.ndarray of float or None
-            Weights of the Legendre quadrature
-        awr : float
-            Atomic weight ratio of the target
-        kT : float
-            Target temperature in eV
-        freegas_cutoff : float
-            Incoming energy in eV below which free-gas elastic scattering
-            is used
+            The ``ndpp._core`` function
+        what : str
+            Description of the section, for the error message
+        *args
+            Arguments of `run`
 
         Returns
         -------
-        2-tuple of list or None
-            The incoming energies and the SparseScatter results (each in a
-            one-item list, as :meth:`_linearize` returns them), or None if
-            the C++ driver cannot evaluate the data
+        object
+            What `run` returns
 
         """
-        # The initial grid is the union of the intervals' end points
-        Ein_grid = np.array([inp[0][0] for inp in inputs] +
-                            [inputs[-1][0][-1]], dtype=np.float64)
         try:
-            energy, data = run(
-                table, Ein_grid, self.tolerance,
-                self.minimum_relative_threshold, max(self.num_threads, 1),
-                np.ascontiguousarray(self.group_edges, dtype=np.float64),
-                fmt == 'legendre', order, mu_bins, mus_grid, wgts, awr, kT,
-                freegas_cutoff, freegas_uses_cxs(), _FREEGAS_TOLERANCE)
-        except (_core.DriverUnsupported, ValueError):
-            # The Python driver handles it (and reports any error)
-            return None
-        results = np.empty(len(energy), dtype=object)
-        for k in range(len(energy)):
-            results[k] = SparseScatter(
-                data[k], self.minimum_relative_threshold, fmt)
-        return [energy], [results]
+            return run(*args)
+        except _core.DriverUnsupported as e:
+            raise UnsupportedDataError(
+                f'{self.name}: {what} data cannot be processed ({e})') from e
+        except ArithmeticError as e:
+            raise ArithmeticError(
+                f'{self.name}: {what}: {e}') from e
 
     def _core_settings(self, mu_bins, mus_grid, wgts, kT, freegas_cutoff,
                        chi=False):
@@ -989,59 +778,18 @@ class Ndpp(object):
             legendre = self.scatter_format == 'legendre'
             order = self.order if legendre else 0
         return _core.Settings(
-            np.ascontiguousarray(self.group_edges, dtype=np.float64),
+            as_float64(self.group_edges),
             legendre, order, mu_bins, mus_grid, wgts,
             float(self.library.atomic_weight_ratio), kT, freegas_cutoff,
-            freegas_uses_cxs(), _FREEGAS_TOLERANCE)
-
-    @property
-    def _use_core_sections(self):
-        """Whether the C++ section drivers may be used (only with the
-        adaptive linearizer, which they reproduce)."""
-        return _evaluators._linearizer is _evaluators.ADAPTIVE_LINEARIZER
-
-    def _linearize_python(self, inputs):
-        """Run :func:`linearizer_wrapper` for each interval, in a process
-        pool if :attr:`num_threads` is positive.
-
-        Parameters
-        ----------
-        inputs : list of tuple
-            Arguments of :func:`linearizer_wrapper` for each interval
-
-        Returns
-        -------
-        list of numpy.ndarray of float
-            Incoming energies of each interval
-        list of numpy.ndarray of SparseScatter
-            Results at those energies
-
-        """
-        grid = [None] * len(inputs)
-        results = [None] * len(inputs)
-        if self.num_threads < 1:
-            for e, in_data in enumerate(inputs):
-                grid[e], results[e] = linearizer_wrapper(in_data)
-        else:
-            p = _pool(self.num_threads)
-            output = p.map(linearizer_wrapper, inputs)
-            p.close()
-            # output contains a 2-tuple for every parallelized bin;
-            # the first entry in the tuple is the energy grid, and the second
-            # is the results array
-            for e in range(len(inputs)):
-                grid[e] = output[e][0]
-                results[e] = output[e][1]
-        return grid, results
+            FREEGAS_TOLERANCE)
 
     def _compute_elastic(self, kT, strT):
         """Compute the pre-processed energy-angle data from the elastic
         scattering reaction of an IncidentNeutron dataset.
 
-        Below :attr:`freegas_cutoff` times `kT` the free-gas kernel (with the
-        constant cross section or Doppler-broadened cross section treatment
-        set by :attr:`freegas_method`) is used; above it the target is
-        treated as at rest.
+        Below :attr:`freegas_cutoff` times `kT` the free-gas kernel is used
+        (with a constant cross section; see :mod:`ndpp.freegas_sab`); above
+        it the target is treated as at rest.
 
         Parameters
         ----------
@@ -1058,10 +806,7 @@ class Ndpp(object):
         # Set the freegas cutoff in units of eV
         freegas_cutoff = self.freegas_cutoff * kT
 
-        # Set the free-gas method to use
-        set_freegas_method(self.freegas_method == 'cxs')
-
-        # Pre-calculate our free-gas kernel weights if needed
+        # Pre-calculate our quadrature weights if needed
         if self.scatter_format == 'legendre':
             mus_grid, wgts = initialize_quadrature(self.order)
         else:
@@ -1073,14 +818,10 @@ class Ndpp(object):
         else:
             mu_bins = np.linspace(-1, 1, self.num_angle + 1, endpoint=True)
 
-        # This method will generate the incoming energy grid according so that
-        # the requested tolerance will be met. To use this we only need to
-        # divide the solution space in to enough pieces that we can adequately
-        # parallelize over it while also keeping in mind the desire to evenly
-        # distribute the work.
-        # For elastic scattering, this means making sure all threads are
-        # working on chunks of the free gas portion since that is very time
-        # intensive.
+        # The initial incoming energy grid, which the C++ driver refines until
+        # the results can be interpolated linearly to within the tolerance:
+        # _NUM_ENERGY_SUBDIV points below the free-gas cutoff and as many
+        # above it
         Ein_low = self.group_edges[0]
         Ein_high = self.group_edges[-1]
         # Reduce the high Ein if we need to consider freegas scattering
@@ -1121,152 +862,25 @@ class Ndpp(object):
         # at the bottom
         if self.group_edges[0] == _LOW_ENERGY:
             self.group_structure.group_edges[0] = 0.
-
-        # Set up the arguments for our do_neutron_scatter routine
-        # These have to be aggregated into a tuple to support our usage of
-        # the multiprocessing pool
-        func_args = (awr, self.library.reactions[2],
-                     self.library.reactions[2].products[0], self, kT, mu_bins,
-                     self.library.reactions[2].xs[strT], freegas_cutoff,
-                     mus_grid, wgts)
-
-        # Set the arguments for our linearize function, except dont yet include
-        # the Ein grid points (the first argument), since that will be
-        # dependent upon the thread's work
-        linearize_args = (do_by_rxn, func_args, self.tolerance,
-                          self.minimum_relative_threshold, self.scatter_format)
-
-        inputs = [(Ein_grid[e: e + 2],) + linearize_args
-                  for e in range(len(Ein_grid) - 1)]
-
-        # The whole section in C++ where the data allows
-        section = None
-        table = reaction_table(self.library.reactions[2],
-                               self.library.reactions[2].products[0],
-                               self.library.reactions[2].xs[strT], awr) \
-            if self._use_core_sections else None
-        if table is not None:
-            try:
-                section = _core.process_elastic(
-                    table, np.ascontiguousarray(Ein_grid, dtype=np.float64),
-                    self.tolerance, self.minimum_relative_threshold,
-                    max(self.num_threads, 1),
-                    self._core_settings(mu_bins, mus_grid, wgts, kT,
-                                        freegas_cutoff))
-            except (_core.DriverUnsupported, ValueError):
-                section = None
-
-        # Otherwise run in serial or parallel Python mode
-        if section is None:
-            grid, results = self._linearize(inputs, func_args)
-
-        # Reverse what we did to the group structure
-        if self.group_edges[0] == 0.:
-            self.group_structure.group_edges[0] = _LOW_ENERGY
-
-        if section is not None:
-            self.elastic_energy[strT] = section[0]
-            self.elastic[strT] = SparseScatters(_sparse_scatters(section))
-            return
-
-        # Now lets combine our grids together
-        Ein_grid = np.concatenate(grid)
-        results = np.concatenate(results)
-
-        # Remove the non-unique entries obtained since the linearizer
-        # includes the endpoints of each bracketed region
-        Ein_grid, unique_indices = np.unique(Ein_grid, return_index=True)
-        self.elastic[strT] = results[unique_indices]
-
-        # Normalize results to remove the cross section dependence and
-        # any numerical errors
-        for e in range(len(Ein_grid)):
-            if self.scatter_format == 'legendre':
-                divisor = np.sum(self.elastic[strT][e][:, 0])
-            else:
-                divisor = np.sum(self.elastic[strT][e][:, :])
-            if divisor > 0.:
-                self.elastic[strT][e] = self.elastic[strT][e] / divisor
-
-        # Finally add a top point to use as interpolation
-        Ein_grid = np.append(Ein_grid, Ein_grid[-1] + 1.e-1)
-        self.elastic_energy[strT] = Ein_grid
-        self.elastic[strT] = np.append(self.elastic[strT],
-                                       [self.elastic[strT][-1]])
-        self.elastic[strT] = SparseScatters(self.elastic[strT])
-
-    def _process_inelastic_core(self, rxns, products, xs_funcs, thresholds,
-                                mu_bins, mus_grid, wgts, kT):
-        """Compute the inelastic section with the C++ driver
-        (:func:`ndpp._core.process_inelastic`), which reproduces the Python
-        loops of :meth:`_compute_inelastic`.
-
-        Parameters
-        ----------
-        rxns : list of openmc.data.Reaction
-            Inelastic reactions
-        products : list of openmc.data.Product
-            Outgoing neutron of each reaction
-        xs_funcs : list of openmc.data.Tabulated1D
-            Cross section of each reaction
-        thresholds : list of float
-            Threshold energy of each reaction in eV
-        mu_bins : numpy.ndarray of float or None
-            Cosine bin boundaries for the histogram representation
-        mus_grid : numpy.ndarray of float or None
-            Cosines of the Legendre quadrature
-        wgts : numpy.ndarray of float or None
-            Weights of the Legendre quadrature
-        kT : float
-            Target temperature in eV
-
-        Returns
-        -------
-        bool
-            Whether the section was computed (and stored)
-
-        """
-        if not self._use_core_sections:
-            return False
-        awr = self.library.atomic_weight_ratio
-        tables = [reaction_table(rxn, products[r], xs_funcs[r], awr)
-                  for r, rxn in enumerate(rxns)]
-        if any(t is None for t in tables):
-            return False
-
-        # The initial grid of each (incoming group, reaction) pair
-        job_group, job_reaction, grids = [], [], []
-        for g in range(self.num_groups):
-            for r in range(len(rxns)):
-                if thresholds[r] > self.group_edges[g + 1]:
-                    continue
-                job_group.append(g)
-                job_reaction.append(r)
-                grids.append(np.geomspace(
-                    max(thresholds[r], self.group_edges[g]),
-                    self.group_edges[g + 1], num=_NUM_ENERGY_SUBDIV + 1,
-                    endpoint=True))
-        if not grids:
-            return False
-        offset = np.cumsum([0] + [len(x) for x in grids])
         try:
-            nu, plain = _core.process_inelastic(
-                tables, np.array(job_group, dtype=np.int64),
-                np.array(job_reaction, dtype=np.int64),
-                offset.astype(np.int64),
-                np.ascontiguousarray(np.concatenate(grids), dtype=np.float64),
+            rxn = self.library.reactions[_ELASTIC_MT]
+            if freegas_cutoff > 0.:
+                check_free_gas_angles(rxn.products[0])
+            table = reaction_table(rxn, rxn.products[0], rxn.xs[strT], awr)
+            section = self._run_section(
+                _core.process_elastic, 'elastic scattering', table,
+                as_float64(Ein_grid),
                 self.tolerance, self.minimum_relative_threshold,
                 max(self.num_threads, 1),
-                self._core_settings(mu_bins, mus_grid, wgts, kT, 0.))
-        except (_core.DriverUnsupported, ValueError):
-            return False
-        if len(nu[0]) == 0:
-            return False
+                self._core_settings(mu_bins, mus_grid, wgts, kT,
+                                    freegas_cutoff))
+        finally:
+            # Reverse what we did to the group structure
+            if self.group_edges[0] == 0.:
+                self.group_structure.group_edges[0] = _LOW_ENERGY
 
-        self.inelastic_energy = nu[0]
-        self.nu_inelastic = SparseScatters(_sparse_scatters(nu))
-        self.inelastic = SparseScatters(_sparse_scatters(plain))
-        return True
+        self.elastic_energy[strT] = section[0]
+        self.elastic[strT] = SparseScatters(_sparse_scatters(section))
 
     def _compute_inelastic(self, kT, strT):
         """Compute the pre-processed energy-angle data from the inelastic
@@ -1275,7 +889,14 @@ class Ndpp(object):
         Every non-elastic, non-fission reaction that emits neutrons (as listed
         in :data:`_INELASTIC_MTS`) is included, both with and without its
         neutron multiplicity, and the results are stored in :attr:`inelastic`,
-        :attr:`nu_inelastic`, and :attr:`inelastic_energy`.
+        :attr:`nu_inelastic`, and :attr:`inelastic_energy`. Each pair of an
+        incoming group and a reaction is tabulated on its own adaptive grid;
+        the reactions of a group are then combined on the union of their
+        grids and thinned to the tolerance
+        (:func:`ndpp._core.process_inelastic`).
+        The plain matrix weights each reaction by its cross section only, as
+        OpenMC's 'scatter' score does; the multiplicity enters only the
+        nu-scatter matrix.
 
         Parameters
         ----------
@@ -1290,10 +911,8 @@ class Ndpp(object):
         # store a short hand to the library itself and the atomic weight ratio
         awr = self.library.atomic_weight_ratio
 
-        # Get the relevant reactions, their products, and their products'
-        # distributions
-        # We will also find the minimum threshold energy of these reactions
-        Emin = self.group_edges[-1]
+        # Get the relevant reactions, their outgoing neutrons, and their
+        # threshold energies
         rxns = []
         products = []
         xs_funcs = []
@@ -1309,7 +928,6 @@ class Ndpp(object):
                     include = True
                     continue
             if include:
-                Emin = min(Emin, rxn.xs[strT].x[0])
                 rxns.append(rxn)
                 xs_funcs.append(rxn.xs[strT])
                 thresholds.append(rxn.xs[strT].x[0])
@@ -1330,273 +948,38 @@ class Ndpp(object):
         else:
             mu_bins = np.linspace(-1, 1, self.num_angle + 1, endpoint=True)
 
-        # The whole section in C++ where the data allows
-        if self._process_inelastic_core(rxns, products, xs_funcs, thresholds,
-                                        mu_bins, mus_grid, wgts, kT):
+        tables = [reaction_table(rxn, products[r], xs_funcs[r], awr)
+                  for r, rxn in enumerate(rxns)]
+
+        # The initial grid of each (incoming group, reaction) pair
+        job_group, job_reaction, grids = [], [], []
+        for g in range(self.num_groups):
+            for r in range(len(rxns)):
+                if thresholds[r] > self.group_edges[g + 1]:
+                    continue
+                job_group.append(g)
+                job_reaction.append(r)
+                grids.append(np.geomspace(
+                    max(thresholds[r], self.group_edges[g]),
+                    self.group_edges[g + 1], num=_NUM_ENERGY_SUBDIV + 1,
+                    endpoint=True))
+        if not grids:
+            return
+        offset = np.cumsum([0] + [len(x) for x in grids])
+        nu, plain = self._run_section(
+            _core.process_inelastic, 'inelastic scattering', tables,
+            np.array(job_group, dtype=np.int64),
+            np.array(job_reaction, dtype=np.int64), offset.astype(np.int64),
+            as_float64(np.concatenate(grids)),
+            self.tolerance, self.minimum_relative_threshold,
+            max(self.num_threads, 1),
+            self._core_settings(mu_bins, mus_grid, wgts, kT, 0.))
+        if len(nu[0]) == 0:
             return
 
-        # Loop over incoming groups so we dont have too much memory storage
-        # for each reaction at once before we combine the data
-        for g in range(self.num_groups):
-            # We will parse through each reaction one at a time. Doing so
-            # allows us to get the variation in the reaction-wise distributions
-            # themselves without having to individually evaluate the variation
-            # in yields and xs
-            # Once we have the distribution variations we will combine on to a
-            # unionized inelastic energy grid
-            rxn_results = [None] * len(rxns)
-            rxn_plain = [None] * len(rxns)
-            rxn_grids = [None] * len(rxns)
-            above_threshold = False
-
-            for r, rxn in enumerate(rxns):
-                if thresholds[r] > self.group_edges[g + 1]:
-                    # Then there is no reason to compute anything, move on
-                    continue
-
-                # Note that we actually were above the threshold
-                above_threshold = True
-
-                # Create the energy grid we will be evaluating for this case
-                Ein_grid = np.geomspace(max(thresholds[r],
-                                            self.group_edges[g]),
-                                        self.group_edges[g + 1],
-                                        num=_NUM_ENERGY_SUBDIV + 1,
-                                        endpoint=True)
-
-                # Set up the arguments for our processing routine
-                # These have to be aggregated into a tuple to support the usage
-                # of the multiprocessing pool
-                func_args = (awr, rxn, products[r], self, kT, mu_bins,
-                             xs_funcs[r], 0., mus_grid, wgts)
-
-                # Set the arguments for our linearize function, except dont yet
-                # include the Ein grid points (the first argument), since that
-                # will be dependent upon the thread's given work
-                linearize_args = (do_by_rxn, func_args, self.tolerance,
-                                  self.minimum_relative_threshold,
-                                  self.scatter_format)
-
-                inputs = [(Ein_grid[e: e + 2],) + linearize_args
-                          for e in range(len(Ein_grid) - 1)]
-
-                # Run in C++ where the data allows, else in serial or parallel
-                # Python mode
-                grid, results = self._linearize(inputs, func_args)
-
-                # Now lets combine our grids together
-                rxn_grids[r] = np.concatenate(grid)
-                rxn_results[r] = np.concatenate(results)
-
-                # Retain only the unique end-points
-                rxn_grids[r], unique_indices = np.unique(rxn_grids[r],
-                                                         return_index=True)
-                rxn_results[r] = rxn_results[r][unique_indices, ...]
-
-                # The results include the neutron yield (multiplicity). The
-                # plain scattering matrix weights each reaction by its cross
-                # section only, as OpenMC's 'scatter' score does (one
-                # outgoing neutron per event); the yield enters only the
-                # nu-scatter matrix, as for the 'nu-scatter' score
-                rxn_plain[r] = np.empty(len(rxn_grids[r]), dtype=object)
-                for i, E in enumerate(rxn_grids[r]):
-                    nu = products[r].yield_(E)
-                    rxn_plain[r][i] = rxn_results[r][i] * \
-                        (1. / nu if nu > 0. else 0.)
-
-            # Now combine the data on to a unionized energy grid
-            # The inelastic data can have many points and so we have to do this
-            # in a memory conscious way.
-            # So, we will attack the problem by thinning according to the
-            # user's chosen tolerance as we go
-
-            # Make sure we had any data above the threshold
-            if not above_threshold:
-                continue
-
-            # Start with the energy grid
-            Ein_grid = []
-            for grid in rxn_grids:
-                if grid is not None:
-                    Ein_grid = np.union1d(Ein_grid, grid)
-
-            new_Ein_grid = []
-            nu_inelastic = []
-            plain_inelastic = []
-
-            # Now step through each point, compare with the neighbors and see
-            # if it is necessary
-            for e, Ein in enumerate(Ein_grid):
-                combined = np.zeros((self.num_groups, self.num_angle))
-                combined_plain = np.zeros_like(combined)
-                for r in range(len(rxn_grids)):
-                    # Include reactions above threshold whose grid covers Ein;
-                    # the last point of each grid is included (excluding it
-                    # zeroed the result at the top of the energy range)
-                    grid_r = rxn_grids[r]
-                    if grid_r is None or not \
-                            (thresholds[r] < Ein <= grid_r[-1]):
-                        continue
-                    if len(grid_r) == 1:
-                        combined += rxn_results[r][0].toarray()
-                        combined_plain += rxn_plain[r][0].toarray()
-                        continue
-
-                    # Find the interval containing Ein and interpolate
-                    i = min(max(np.searchsorted(grid_r, Ein) - 1, 0),
-                            len(grid_r) - 2)
-                    f = (Ein - grid_r[i]) / (grid_r[i + 1] - grid_r[i])
-                    combined += ((1. - f) * rxn_results[r][i] +
-                                 f * rxn_results[r][i + 1]).toarray()
-                    combined_plain += ((1. - f) * rxn_plain[r][i] +
-                                       f * rxn_plain[r][i + 1]).toarray()
-
-                if len(nu_inelastic) >= 2:
-                    # If we have enough points already, use our latest point
-                    # and the point calculated (and kept) 2 times ago, and see
-                    # if the point calculated (and kept) immediately prior to
-                    # this is useful
-
-                    # The middle point is needed if linear interpolation
-                    # between its neighbors misses either matrix (with or
-                    # without the yield) by more than the tolerance
-                    f = (new_Ein_grid[-1] - new_Ein_grid[-2]) / \
-                        (Ein - new_Ein_grid[-2])
-                    needed = False
-                    for kept, latest in ((nu_inelastic, combined),
-                                         (plain_inelastic, combined_plain)):
-                        middle = kept[-1].toarray()
-                        interp = (1. - f) * kept[-2].toarray() + f * latest
-                        # Zero entries are expected in sparse results, so
-                        # ignore the resulting divisions by zero
-                        with np.errstate(divide='ignore', invalid='ignore'):
-                            error = np.abs(np.nan_to_num(
-                                np.divide(interp - middle, middle)))
-                        if not np.all(error < self.tolerance):
-                            needed = True
-                            break
-
-                    if not needed:
-                        del new_Ein_grid[-1]
-                        del nu_inelastic[-1]
-                        del plain_inelastic[-1]
-
-                # Add the point we just calculated, unless this is the last
-                # point in the set.
-                # However, for the highest energy group, I do want that point
-                if (e < len(Ein_grid) - 1) or (g == self.num_groups - 1):
-                    new_Ein_grid.append(Ein)
-
-                    # And add combined, and when we do it, lets save space by
-                    # using a sparse representation
-                    nu_inelastic.append(
-                        SparseScatter(combined,
-                                      self.minimum_relative_threshold,
-                                      self.scatter_format))
-                    plain_inelastic.append(
-                        SparseScatter(combined_plain,
-                                      self.minimum_relative_threshold,
-                                      self.scatter_format))
-
-            # And add to our growing list of energies and results
-            if self.inelastic_energy is not None:
-                self.inelastic_energy = np.append(self.inelastic_energy,
-                                                  new_Ein_grid)
-                self.nu_inelastic = np.append(self.nu_inelastic, nu_inelastic)
-                plain = np.append(plain, plain_inelastic)
-            else:
-                # First time through, nothing to append to
-                self.inelastic_energy = np.array(new_Ein_grid)
-                self.nu_inelastic = np.array(nu_inelastic)
-                plain = np.array(plain_inelastic)
-
-        # Scale the plain (cross section weighted) matrix so that its total
-        # is exactly the inelastic cross section, removing the small errors
-        # of integration and interpolation
-        inelastic_xs = get_inelastic_xs(self.inelastic_energy, rxns, xs_funcs)
-        inelastic = np.zeros_like(plain)
-        for e in range(len(self.inelastic_energy)):
-            if self.scatter_format == 'legendre':
-                norm = np.sum(plain[e].data[:, 0])
-            else:
-                norm = np.sum(plain[e].data[:, :])
-
-            if norm > 0.:
-                inelastic[e] = plain[e] / norm * inelastic_xs[e]
-            else:
-                inelastic[e] = plain[e]
-
-        self.inelastic = inelastic
-
-        # Finally, duplicate the top point to help with interpolation if Ein is
-        # exactly equal in the Monte Carlo code to the top energy
-        self.inelastic_energy = np.append(self.inelastic_energy,
-                                          self.inelastic_energy[-1] + 1.e-1)
-        self.nu_inelastic = np.append(self.nu_inelastic,
-                                      [self.nu_inelastic[-1]])
-        self.inelastic = np.append(self.inelastic, [self.inelastic[-1]])
-
-        self.nu_inelastic = SparseScatters(self.nu_inelastic)
-        self.inelastic = SparseScatters(self.inelastic)
-
-    def _process_chi_core(self, rxns, xs_funcs, thresholds, n_delayed, kT,
-                          strT):
-        """Compute the fission spectra with the C++ driver
-        (:func:`ndpp._core.process_chi`), which reproduces the Python loops
-        of :meth:`_compute_chi`.
-
-        Parameters
-        ----------
-        rxns : list of openmc.data.Reaction
-            Fission reactions
-        xs_funcs : list of openmc.data.Tabulated1D
-            Cross section of each reaction
-        thresholds : list of float
-            Threshold energy of each reaction in eV
-        n_delayed : int
-            Number of delayed neutron precursor groups
-        kT : float
-            Target temperature in eV
-        strT : str
-            Temperature string (e.g., '294K') used to index the results
-
-        Returns
-        -------
-        bool
-            Whether the section was computed (and stored)
-
-        """
-        if not self._use_core_sections:
-            return False
-        awr = self.library.atomic_weight_ratio
-        tables = [chi_table(rxn, awr, n_delayed) for rxn in rxns]
-        if any(t is None for t in tables) or \
-                any(type(x) is not openmc.data.Tabulated1D for x in xs_funcs):
-            return False
-        grids = [np.geomspace(max(thresholds[r], self.group_edges[0]),
-                              self.group_edges[-1],
-                              num=_NUM_ENERGY_SUBDIV + 1)
-                 for r in range(len(rxns))]
-        offset = np.cumsum([0] + [len(x) for x in grids])
-        xs_grid = np.unique(np.clip(xs_funcs[0].x, self.group_edges[0],
-                                    self.group_edges[-1]))
-        try:
-            section = _core.process_chi(
-                tables, [tabulated1d(x) for x in xs_funcs],
-                offset.astype(np.int64),
-                np.ascontiguousarray(np.concatenate(grids), dtype=np.float64),
-                np.ascontiguousarray(xs_grid, dtype=np.float64),
-                self.tolerance, self.minimum_relative_threshold,
-                max(self.num_threads, 1),
-                self._core_settings(None, None, None, kT,
-                                    self.freegas_cutoff, chi=True))
-        except (_core.DriverUnsupported, ValueError):
-            return False
-
-        self.chi_energy[strT] = section[0]
-        self.chi[strT] = SparseScatters(_sparse_scatters(section))
-        self.num_delayed_groups = n_delayed
-        return True
+        self.inelastic_energy = nu[0]
+        self.nu_inelastic = SparseScatters(_sparse_scatters(nu))
+        self.inelastic = SparseScatters(_sparse_scatters(plain))
 
     def _compute_chi(self, kT, strT):
         """Compute the pre-processed fission spectral data from an
@@ -1605,7 +988,10 @@ class Ndpp(object):
         The total, prompt, and each delayed-group fission spectrum are
         integrated over the outgoing groups and weighted by the corresponding
         neutron yields and fission cross sections; the results are stored in
-        :attr:`chi` and :attr:`chi_energy`.
+        :attr:`chi` and :attr:`chi_energy`. With partial fission reactions,
+        the spectra of each are combined, weighted by their cross sections,
+        on the union of their grids and the fission cross section grid
+        (:func:`ndpp._core.process_chi`).
 
         Parameters
         ----------
@@ -1616,9 +1002,6 @@ class Ndpp(object):
 
         """
 
-        # Build the incoming energy grids.
-        # We also will gather references to the per-rxn information we will
-        # later need for processing.
         rxns = []
         xs_funcs = []
         thresholds = []
@@ -1627,8 +1010,6 @@ class Ndpp(object):
         fission_mts = _FISSION_MTS.intersection(self.library.reactions)
         for r in sorted(fission_mts):
             rxn = self.library.reactions[r]
-            # Store the reaction and create new lists to traverse for the
-            # products, distributions, and applicability indices
             rxns.append(rxn)
             xs_funcs.append(rxn.xs[strT])
             thresholds.append(rxn.xs[strT].x[0])
@@ -1645,125 +1026,34 @@ class Ndpp(object):
         if not rxns:
             return
 
-        # We will parse through each relevant reaction one at a time.
-        # Doing so allows us to get the variation in the reaction-wise
-        # distributions themselves without having to individually evaluate
-        # their variation in yields and xs
-        # Since we know the fission x/s are likely strongly varying (since
-        # these reactions have been measured and evaluated heavily, unlike
-        # inelastic scatter channels), we will put the data on to the x/s
-        # grid, normalize the CDF to 1.0, and then make sure the grid
-        # is thinned so we arent giving the downstream code way to much data.
+        awr = self.library.atomic_weight_ratio
+        tables = [chi_table(rxn, awr, n_delayed) for rxn in rxns]
+        for x in xs_funcs:
+            if type(x) is not openmc.data.Tabulated1D:
+                raise UnsupportedDataError(
+                    f'{self.name}: fission cross sections of type '
+                    f'{type(x).__name__}')
+        grids = [np.geomspace(max(thresholds[r], self.group_edges[0]),
+                              self.group_edges[-1],
+                              num=_NUM_ENERGY_SUBDIV + 1)
+                 for r in range(len(rxns))]
+        offset = np.cumsum([0] + [len(x) for x in grids])
+        # The cross section grid (that of the first reaction, MT 18 or the
+        # first partial fission reaction; all are the same)
+        xs_grid = np.unique(np.clip(xs_funcs[0].x, self.group_edges[0],
+                                    self.group_edges[-1]))
+        section = self._run_section(
+            _core.process_chi, 'fission spectrum', tables,
+            [tabulated1d(x) for x in xs_funcs], offset.astype(np.int64),
+            as_float64(np.concatenate(grids)),
+            as_float64(xs_grid),
+            self.tolerance, self.minimum_relative_threshold,
+            max(self.num_threads, 1),
+            self._core_settings(None, None, None, kT, self.freegas_cutoff,
+                                chi=True))
 
-        # The whole section in C++ where the data allows
-        if self._process_chi_core(rxns, xs_funcs, thresholds, n_delayed, kT,
-                                  strT):
-            return
-
-        rxn_results = [None] * len(rxns)
-        rxn_grids = [None] * len(rxns)
-        for r, rxn in enumerate(rxns):
-
-            # Create the energy grid we will be evaluating for this case
-            Ein_grid = np.geomspace(max(thresholds[r], self.group_edges[0]),
-                                    self.group_edges[-1],
-                                    num=_NUM_ENERGY_SUBDIV + 1)
-
-            # Set up the arguments for our do_chi routine
-            # These have to be aggregated into a tuple to support our usage of
-            # the multiprocessing pool
-            func_args = (self.library.atomic_weight_ratio, rxn, self, kT,
-                         xs_funcs[r], n_delayed)
-
-            # Set the arguments for our linearize function, except dont yet
-            # include the Ein grid points (the first argument), since that will
-            # be dependent upon the thread's work
-            linearize_args = (do_chi, func_args, self.tolerance,
-                              self.minimum_relative_threshold, 'histogram')
-
-            inputs = [(Ein_grid[e: e + 2],) + linearize_args
-                      for e in range(len(Ein_grid) - 1)]
-
-            # Run in C++ where the data allows, else in serial or parallel
-            # Python mode
-            grid, results = self._linearize(inputs, func_args, chi=True)
-
-            # Now lets combine our grids together
-            rxn_grids[r] = np.concatenate(grid)
-            rxn_results[r] = np.concatenate(results)
-
-            # Retain only the unique end-points
-            rxn_grids[r], unique_indices = np.unique(rxn_grids[r],
-                                                     return_index=True)
-            rxn_results[r] = rxn_results[r][unique_indices, ...]
-
-        if len(rxns) > 1:
-            # Then we have to combine the results on to a unionized grid
-            # This unionized grid will be the union of the rxn_grids above
-            # and the actual x/s grid in the range of interest
-
-            # First lets get the x/s grid in the range of interest
-            # We dont need to combine all x/s grids, since they are all the
-            # same. We will also use the xs data from the first entry in rxns
-            # and xs_funcs, since that will be the MT=18 channel
-            xs_grid = np.unique(np.clip(xs_funcs[0].x, self.group_edges[0],
-                                        self.group_edges[-1]))
-
-            # Combine the reaction grids
-            Ein_grid = reduce(np.union1d, rxn_grids)
-
-            # Finally combine the reaction grid and xs grid
-            Ein_grid = np.union1d(Ein_grid, xs_grid)
-
-            results = []
-
-            # Now interpolate the reaction distributions at each Ein on xs_grid
-            # and combine in to a unionized grid
-            for e, Ein in enumerate(Ein_grid):
-                combined = np.zeros((self.num_groups, n_delayed + 2))
-                for r in range(len(rxn_grids)):
-                    if Ein > thresholds[r]:
-                        # Find the corresponding point
-                        if Ein <= rxn_grids[r][0]:
-                            i = 0
-                        elif Ein < rxn_grids[r][-2]:
-                            i = np.searchsorted(rxn_grids[r], Ein) - 1
-                        else:
-                            i = len(rxn_grids[r]) - 2
-
-                        # Get the interpolant
-                        f = (Ein - rxn_grids[r][i]) / \
-                            (rxn_grids[r][i + 1] - rxn_grids[r][i])
-
-                        combined += xs_funcs[r](Ein) * \
-                            ((1. - f) * rxn_results[r][i] +
-                             f * rxn_results[r][i + 1]).toarray()
-                results.append(SparseScatter(combined,
-                                             self.minimum_relative_threshold,
-                                             'histogram'))
-
-        else:
-            # If we only have the total fission channel, then we dont have to
-            # worry about x/s interference and we can instead skip right to the
-            # normalization step
-            # Lets just put the data in to the same variables as the other
-            # side of the if-branch
-            Ein_grid = rxn_grids[0]
-            results = rxn_results[0]
-
-        # With chi data, we only care about the normalized secondary energy
-        # data, so lets normalize
-        for e in range(len(Ein_grid)):
-            for tpd in range(2 + n_delayed):
-                results[e].data[:, tpd] /= np.sum(results[e].data[:, tpd])
-
-        # Add a top point to use as interpolation
-        Ein_grid = np.append(Ein_grid, Ein_grid[-1] + 1.e-1)
-        results = np.append(results, [results[-1]])
-
-        # Finally store the incoming energy grid and chi values
-        self.chi_energy[strT] = Ein_grid[:]
-        self.chi[strT] = SparseScatters(results[:])
+        self.chi_energy[strT] = section[0]
+        self.chi[strT] = SparseScatters(_sparse_scatters(section))
         self.num_delayed_groups = n_delayed
 
     def to_hdf5(self, file):
@@ -1801,9 +1091,13 @@ class Ndpp(object):
             g.create_dataset('inelastic', data=flattened)
             g.create_dataset("inelastic_g_min", data=g_out_bounds[:, 0])
             g.create_dataset("inelastic_g_max", data=g_out_bounds[:, 1])
+            # nu_inelastic can have non-zero groups of its own, so it has
+            # its own bounds
             g_out_bounds, flattened = _sparsify(self.inelastic_energy,
                                                 self.nu_inelastic)
             g.create_dataset('nu_inelastic', data=flattened)
+            g.create_dataset("nu_inelastic_g_min", data=g_out_bounds[:, 0])
+            g.create_dataset("nu_inelastic_g_max", data=g_out_bounds[:, 1])
 
         if self.chi_energy:
             for T, energy in self.chi_energy.items():
@@ -1910,7 +1204,15 @@ class Ndpp(object):
             self.inelastic = _unsparsify(inelastic_g_min, inelastic_g_max,
                                          inelastic_flat,
                                          (self.num_groups, self.num_angle))
-            self.nu_inelastic = _unsparsify(inelastic_g_min, inelastic_g_max,
+            # Files written before nu_inelastic had bounds of its own used
+            # the inelastic ones (which _unsparsify rejects if they do not
+            # fit)
+            if 'nu_inelastic_g_min' in group:
+                nu_g_min = group['nu_inelastic_g_min'][()] - 1
+                nu_g_max = group['nu_inelastic_g_max'][()] - 1
+            else:
+                nu_g_min, nu_g_max = inelastic_g_min, inelastic_g_max
+            self.nu_inelastic = _unsparsify(nu_g_min, nu_g_max,
                                             nu_inelastic_flat,
                                             (self.num_groups, self.num_angle))
 
@@ -1940,36 +1242,6 @@ def _sparse_scatters(section):
         sparse.data = data[e, sparse.gout_min: sparse.gout_max + 1, :]
         out[e] = sparse
     return out
-
-
-def get_inelastic_xs(Eins, rxns, xs_func):
-    """Sum the inelastic cross sections of several reactions.
-
-    Parameters
-    ----------
-    Eins : numpy.ndarray
-        Incoming energies in eV
-    rxns : Iterable of openmc.data.Reaction
-        Reactions to sum; only its length is used
-    xs_func : Iterable of openmc.data.Function1D
-        Cross section of each reaction in `rxns`
-
-    Returns
-    -------
-    numpy.ndarray
-        Summed cross section at each incoming energy, in barns. Reactions
-        do not contribute at or below their threshold.
-
-    """
-    inelastic_xs = np.zeros_like(Eins)
-    # Get the cross section for each reaction/product pair
-    for r, rxn in enumerate(rxns):
-        xs = xs_func[r]
-        for e, Ein in enumerate(Eins):
-            if Ein > xs.x[0]:
-                inelastic_xs[e] += xs(Ein)
-
-    return inelastic_xs
 
 
 def initialize_quadrature(order):
@@ -2114,6 +1386,12 @@ def _unsparsify(g_min, g_max, flat_data, shape):
     ndpp.SparseScatters
         Scattering matrix at each incoming energy
 
+    Raises
+    ------
+    ValueError
+        If the group bounds do not account for exactly the rows of
+        flat_data
+
     """
     data = []
     orders = shape[-1]
@@ -2123,9 +1401,14 @@ def _unsparsify(g_min, g_max, flat_data, shape):
         ein_data = np.zeros(shape)
         if g_min[ei] != -1:
             for gout in range(g_min[ei], g_max[ei] + 1):
+                if i >= twod_data.shape[0]:
+                    raise ValueError('Group bounds exceed the stored data')
                 ein_data[gout, :] = twod_data[i, :]
                 i += 1
         data.append(SparseScatter(ein_data))
+    if i != twod_data.shape[0]:
+        raise ValueError(f'Group bounds use {i} of the {twod_data.shape[0]} '
+                         'stored rows')
     data = SparseScatters(data)
     return data
 

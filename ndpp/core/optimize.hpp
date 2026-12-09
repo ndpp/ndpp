@@ -1,6 +1,6 @@
 // Scalar root finding and minimization, ported from SciPy so the results
 // match scipy.optimize.brentq and scipy.optimize.minimize_scalar(method=
-// 'bounded'), which the Cython kernels called.
+// 'bounded').
 #pragma once
 
 #include "common.hpp"

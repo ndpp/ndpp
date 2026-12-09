@@ -1,12 +1,10 @@
 // Group-wise scattering results of one reaction product at an incoming
-// energy, and the adaptive incoming energy grid on which they are tabulated:
-// the C++ counterparts of ndpp.evaluators.do_by_rxn and _linearizer.
+// energy, and the adaptive incoming energy grid on which they are tabulated.
 //
-// A ReactionTable gathers what do_by_rxn needs: the reaction cross section,
+// A ReactionTable gathers what the results need: the reaction cross section,
 // the product yield, and the product's distributions (each with its
-// applicability) as the tables of tables.hpp. evaluate() follows the Python
-// operation by operation, so results are bit-for-bit those of the Python
-// driver.
+// applicability) as the tables of tables.hpp. A ChiTable does the same for
+// the prompt and delayed fission neutrons of a fission reaction.
 #pragma once
 
 #include "common.hpp"
@@ -18,34 +16,6 @@
 #include <vector>
 
 namespace ndpp {
-
-//==============================================================================
-// Functions of incoming energy
-//==============================================================================
-
-// A function of incoming energy: an openmc.data.Tabulated1D or an
-// openmc.data.Polynomial (a numpy Polynomial, evaluated as numpy does:
-// the argument mapped by off + scl * x, then Horner's rule)
-struct Function1D {
-  enum Kind : int { TABULATED = 0, POLYNOMIAL = 1 };
-  int kind;
-  Tabulated1D tabulated;
-  const double* coef; // polynomial coefficients, lowest order first
-  std::size_t n_coef;
-  double off;
-  double scl;
-
-  NDPP_HD double operator()(double x) const
-  {
-    if (kind == TABULATED)
-      return tabulated1d_scalar(tabulated, x);
-    x = off + scl * x;
-    double c0 = coef[n_coef - 1] + x * 0.;
-    for (std::size_t i = 2; i <= n_coef; ++i)
-      c0 = coef[n_coef - i] + c0 * x;
-    return c0;
-  }
-};
 
 //==============================================================================
 // Settings of a calculation
@@ -66,7 +36,6 @@ struct Settings {
   double awr;
   double kT;
   double freegas_cutoff;    // incoming energy below which free gas is used
-  bool freegas_exact;       // the accurate kernel (freegas_method 'cxs')
   double freegas_tolerance; // relative tolerance of the free-gas kernel
 
   NDPP_HD int n_groups() const { return n_edges - 1; }
@@ -77,7 +46,7 @@ struct Settings {
 enum EvalStatus : int {
   EVAL_OK = 0,
   EVAL_NONFINITE = 1,  // an integrated distribution has a NaN or infinity
-  EVAL_UNSUPPORTED = 2 // the data needs the Python path at this energy
+  EVAL_UNSUPPORTED = 2 // the data cannot be evaluated at this energy
 };
 
 //==============================================================================
@@ -109,7 +78,7 @@ struct DistributionTable {
     const std::size_t na = static_cast<std::size_t>(s.n_angle());
     switch (kind) {
     case KALBACH_MANN:
-      return kalbach_mann.workspace_size() + na;
+      return kalbach_mann.workspace_size();
     case CORRELATED:
       return correlated.workspace_size() + correlated.max_eout() * na + na;
     case UNCORRELATED:
@@ -126,14 +95,19 @@ struct DistributionTable {
     return kind == CORRELATED ? correlated.int_workspace_size() : 0;
   }
 
-  // Integrate at Ein into out (n_groups x n_angle values, overwritten), as
-  // ndpp.integrators.integrate does for this distribution
+  // Integrate at Ein into out (n_groups x n_angle values, overwritten):
+  // two-body scattering with the target at rest or, below the free-gas
+  // cutoff, in motion; other distributions in the center-of-mass or lab
+  // frame as their reaction gives them
   NDPP_HD int integrate(double Ein, bool cm, double q_value, const Settings& s,
     double* work, int* iwork, double* out) const
   {
     const int ng = s.n_groups(), na = s.n_angle();
     for (int i = 0; i < ng * na; ++i)
       out[i] = 0.;
+    // ndpp.Ndpp limits the number of lab cosine bins up front
+    if (cm && kind != TWO_BODY && !s.legendre && na > MAX_ANGULAR)
+      return EVAL_UNSUPPORTED;
 
     switch (kind) {
     case TWO_BODY: {
@@ -154,8 +128,7 @@ struct DistributionTable {
       if (!cm)
         return EVAL_UNSUPPORTED;
       const KalbachMann d = kalbach_mann.at(Ein, work);
-      double* y = work + kalbach_mann.workspace_size();
-      integrate_cm(d, Ein, s, out, y);
+      integrate_cm(d, Ein, s, out);
       return EVAL_OK;
     }
     case CORRELATED: {
@@ -168,7 +141,7 @@ struct DistributionTable {
       const Correlated d = correlated.at(Ein, work, iwork);
       double* y = work + correlated.workspace_size();
       if (cm) {
-        integrate_cm(d, Ein, s, out, y);
+        integrate_cm(d, Ein, s, out);
       } else {
         if (s.legendre) {
           d.adist_moments(s.mus_grid, s.n_grid, s.wgts, na, y);
@@ -182,7 +155,7 @@ struct DistributionTable {
     case N_BODY: {
       const NBody d = n_body.at(Ein);
       if (cm) {
-        integrate_cm(d, Ein, s, out, work);
+        integrate_cm(d, Ein, s, out);
       } else if (s.legendre) {
         d.integrate_lab(s.Eouts, s.n_edges, nullptr, 0, na, out, work);
       } else {
@@ -196,7 +169,7 @@ struct DistributionTable {
         return EVAL_UNSUPPORTED; // a failed linearization
       double* y = work + uncorrelated.workspace_size();
       if (cm) {
-        integrate_cm(d, Ein, s, out, y);
+        integrate_cm(d, Ein, s, out);
       } else {
         if (s.legendre) {
           d.angle_moments(s.mus_grid, s.n_grid, s.wgts, na, y);
@@ -211,31 +184,34 @@ struct DistributionTable {
   }
 
 private:
+  // Center-of-mass distributions (energyangle.hpp)
   template<class D>
   NDPP_HD static void integrate_cm(
-    const D& d, double Ein, const Settings& s, double* out, double* y)
+    const D& d, double Ein, const Settings& s, double* out)
   {
     if (s.legendre) {
-      integrate_cm_legendre(d, Ein, s.Eouts, s.n_edges, s.awr, s.order, out, y);
+      ::ndpp::integrate_cm(
+        d, Ein, s.Eouts, s.n_edges, s.awr, LegendreScore {s.order + 1}, out);
     } else {
-      integrate_cm_histogram(
-        d, Ein, s.Eouts, s.n_edges, s.awr, s.mus, s.n_mus, out, y);
+      ::ndpp::integrate_cm(d, Ein, s.Eouts, s.n_edges, s.awr,
+        HistogramScore {s.mus, s.n_mus}, out);
     }
   }
 
-  // Free-gas scattering with the center-of-mass cosine data of d, as
-  // integrators.integrate_twobody_cm_freegas with the accurate kernel
-  // (freegas_sab), normalized as freegas_legendre and freegas_histogram do
+  // Free-gas scattering with the center-of-mass cosine data of d
+  // (freegas_sab.hpp), normalized so that the P0 moments (or all bins) sum
+  // to one
   NDPP_HD static int integrate_free_gas(
     double Ein, const TwoBodyTAR& d, const Settings& s, double* out)
   {
     const int na = s.n_angle();
-    // The Sanchez kernel ('doppler') is only in Python
-    if (!s.freegas_exact || na > freegas_sab::MAX_MOMENTS)
+    // ndpp.Ndpp limits the moments or bins, and the tables of the cosine
+    // data (ndpp.tables.check_free_gas_angles), up front
+    if (na > freegas_sab::MAX_MOMENTS)
       return EVAL_UNSUPPORTED;
 
     // The cosine data must be a histogram or linear-linear table on
-    // [-1, 1] (interpolators._cm_table); a constant one is isotropic
+    // [-1, 1]; a constant one is isotropic
     const Tabular& a = d.adist;
     if (a.interpolation != HISTOGRAM && a.interpolation != LINLIN)
       return EVAL_UNSUPPORTED;
@@ -314,9 +290,10 @@ struct ReactionTable {
     return m;
   }
 
-  // Results at Ein into out (n_groups x n_angle values), as
-  // ndpp.evaluators.do_by_rxn. On EVAL_NONFINITE or EVAL_UNSUPPORTED the
-  // contents of out are undefined.
+  // Results at Ein into out (n_groups x n_angle values): the cross section
+  // times the yield times the applicability-weighted integrals of the
+  // distributions. On EVAL_NONFINITE or EVAL_UNSUPPORTED the contents of
+  // out are undefined.
   NDPP_HD int evaluate(
     double Ein, const Settings& s, double* work, int* iwork, double* out) const
   {
@@ -375,7 +352,7 @@ struct ChiProduct {
   int n_distribution;
 };
 
-// The fission neutron spectra of a reaction, as evaluators.do_chi: results
+// The fission neutron spectra of a reaction: results
 // are indexed by [outgoing group, spectrum] with the spectra ordered total,
 // prompt, then each delayed group, and each spectrum integrated over all lab
 // cosines
@@ -526,12 +503,10 @@ NDPP_HD inline bool interpolation_fails(const double* low, const double* high,
 }
 
 // Minimum relative spacing of the adaptive grid
-// (evaluators._DE_REL_THRESH)
 inline constexpr double DE_REL_THRESHOLD = 1e-5;
 
 // Tabulate a reaction (ReactionTable or ChiTable) on [E_lo, E_hi], bisecting
-// intervals until linear interpolation is within the tolerance, as
-// evaluators._linearizer does for a two-point initial grid. Appends the
+// intervals until linear interpolation is within the tolerance. Appends the
 // energies (increasing) to energy and their results to results. Host code: it
 // allocates as the grid grows.
 template<class R>

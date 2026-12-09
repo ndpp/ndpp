@@ -1,15 +1,13 @@
 // Tabulation of whole reaction sections of a nuclide: the adaptive grids of
 // every reaction, their combination onto a union grid, the thinning of that
-// grid, and the final normalization. These are the C++ counterparts of the
-// loops of ndpp.Ndpp._compute_elastic, _compute_inelastic, _compute_chi and
-// _compute_thermal that follow the per-interval linearization.
+// grid, and the final normalization (the sections of ndpp.Ndpp: elastic,
+// inelastic, fission spectra, and thermal scattering).
 //
-// The Python code keeps each result as an ndpp.SparseScatter, which zeroes
-// the outgoing groups below the relative threshold and drops the groups
-// outside the range of non-zero (P0 or bin-summed) results. Here results are
-// dense (n_groups x n_angle) blocks in which those groups are zero, with the
-// range kept alongside (Sparse), so that every arithmetic step, including the
-// sums over the stored range, is done in the same order as in Python.
+// Each result zeroes the outgoing groups below the relative threshold and
+// keeps the range of groups with non-zero (P0 or bin-summed) results, as
+// ndpp.SparseScatter stores it. Results are dense (n_groups x n_angle)
+// blocks in which the groups outside that range are zero, with the range
+// kept alongside (Sparse); sums are over the stored range only.
 //
 // This is host code: it allocates as the grids grow and runs the reactions
 // and groups in parallel with OpenMP.

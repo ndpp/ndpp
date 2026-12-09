@@ -42,6 +42,10 @@ inline constexpr double PI = 3.141592653589793;
 // Number of Gauss-Legendre points of the cosine and energy integrals
 inline constexpr int N_QUAD = GL20_X_N;
 
+// Maximum number of Legendre moments or lab cosine bins of a calculation
+// (ndpp.Ndpp checks the order up front)
+inline constexpr int MAX_ANGULAR = 32;
+
 // Number of outgoing energy points of the composite Simpson's 3/8 rule over
 // one outgoing group; the number of intervals must be a multiple of 3
 inline constexpr int N_EOUT = 202;

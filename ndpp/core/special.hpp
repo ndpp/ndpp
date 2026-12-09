@@ -1,6 +1,5 @@
 // Special functions used by the kernels, matching the SciPy implementations
-// the Cython kernels called (scipy.special.eval_legendre for integer orders
-// and scipy.special.i0e).
+// (scipy.special.eval_legendre for integer orders and scipy.special.i0e).
 #pragma once
 
 #include "common.hpp"

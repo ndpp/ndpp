@@ -22,6 +22,14 @@ NDPP_HD inline std::size_t bisect(
   return lo;
 }
 
+// Smallest of the n ascending values xs greater than x, or infinity if
+// there is none
+NDPP_HD inline double next_point(const double* xs, std::size_t n, double x)
+{
+  const std::size_t i = bisect(xs, x, 0, n);
+  return i < n ? xs[i] : INFINITY;
+}
+
 // Interpolate between (xi, yi) and (xi1, yi1) with an interpolation law. A
 // zero-width interval (a discontinuity) has nothing to interpolate: the lower
 // value is returned rather than dividing by zero.
@@ -172,9 +180,11 @@ NDPP_HD inline double tabulated1d_scalar(const Tabulated1D& f, double x)
 }
 
 // Density of a tabular distribution with the conventions of
-// ndpp.distributions._tabular_pdf (zero outside the data; the last
+// ndpp.distributions.pdf (zero outside the data; the last
 // interval's law at the top point; a zero-width interval gives its lower
 // value; non-finite results of the logarithmic laws become zero)
+NDPP_HD inline double tabular_pdf_in(const Tabular& t, std::size_t i, double x);
+
 NDPP_HD inline double tabular_pdf(const Tabular& t, double x)
 {
   if (!(x >= t.x[0] && x <= t.x[t.n - 1]))
@@ -183,6 +193,12 @@ NDPP_HD inline double tabular_pdf(const Tabular& t, double x)
   i = i == 0 ? 0 : i - 1;
   if (i > t.n - 2)
     i = t.n - 2;
+  return tabular_pdf_in(t, i, x);
+}
+
+// As tabular_pdf, on the known interval i (0 <= i <= n - 2) that holds x
+NDPP_HD inline double tabular_pdf_in(const Tabular& t, std::size_t i, double x)
+{
   const double x0 = t.x[i], x1 = t.x[i + 1], p0 = t.p[i], p1 = t.p[i + 1];
   double y;
   switch (t.interpolation) {
@@ -209,8 +225,8 @@ NDPP_HD inline double tabular_pdf(const Tabular& t, double x)
   return y;
 }
 
-// Integral of a tabular density over [lo, hi], as
-// ndpp.distributions.integrate: histogram and linear-linear laws exactly,
+// Integral of a tabular density over [lo, hi]: histogram and linear-linear
+// laws exactly,
 // logarithmic laws with 8-point Gauss-Legendre quadrature per interval
 NDPP_HD inline double tabular_integral(const Tabular& t, double lo, double hi)
 {
@@ -245,5 +261,33 @@ NDPP_HD inline double tabular_integral(const Tabular& t, double lo, double hi)
   }
   return total;
 }
+
+//==============================================================================
+// Functions of incoming energy
+//==============================================================================
+
+// A function of incoming energy: an openmc.data.Tabulated1D or an
+// openmc.data.Polynomial (a numpy Polynomial, evaluated as numpy does:
+// the argument mapped by off + scl * x, then Horner's rule)
+struct Function1D {
+  enum Kind : int { TABULATED = 0, POLYNOMIAL = 1 };
+  int kind;
+  Tabulated1D tabulated;
+  const double* coef; // polynomial coefficients, lowest order first
+  std::size_t n_coef;
+  double off;
+  double scl;
+
+  NDPP_HD double operator()(double x) const
+  {
+    if (kind == TABULATED)
+      return tabulated1d_scalar(tabulated, x);
+    x = off + scl * x;
+    double c0 = coef[n_coef - 1] + x * 0.;
+    for (std::size_t i = 2; i <= n_coef; ++i)
+      c0 = coef[n_coef - i] + c0 * x;
+    return c0;
+  }
+};
 
 } // namespace ndpp

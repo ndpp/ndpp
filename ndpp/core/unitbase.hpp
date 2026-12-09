@@ -5,9 +5,9 @@
 // built from the bounding tables with unit-base interpolation: both tables'
 // outgoing domains are mapped to [0, 1], the densities are interpolated on
 // the union of the mapped grids, and the result is mapped back to an
-// interpolated domain. These routines follow ndpp/interpolators.py operation
-// by operation (including NumPy's summation order) so that results are
-// bit-for-bit those of the Python implementation.
+// interpolated domain. Sums are taken in NumPy's pairwise order, as the
+// Python implementation that these routines replaced did, so that results
+// are reproducible to the last bit across versions.
 //
 // Every routine writes its result into caller-provided arrays; an output of
 // a merge of tables with n1 and n2 points needs room for n1 + n2 points.
@@ -23,7 +23,6 @@ namespace ndpp {
 //==============================================================================
 
 // Unit-base points closer than this are the same point up to round-off
-// (interpolators._UNIT_BASE_TOLERANCE)
 inline constexpr double UNIT_BASE_TOLERANCE = 1e-12;
 
 //==============================================================================
@@ -150,8 +149,9 @@ NDPP_HD inline double unit_base_inverse_width(const double* x, std::size_t n)
 }
 
 // Sorted union of the unit-base maps of two sorted grids, without the points
-// that are within UNIT_BASE_TOLERANCE of the next one (numpy.union1d
-// followed by interpolators._merge_close). Writes at most n1 + n2 values to
+// that are within UNIT_BASE_TOLERANCE of the next one (mapping a shared
+// endpoint can give two values an ulp apart, which would map back to a
+// zero-width interval). Writes at most n1 + n2 values to
 // ub and returns how many.
 NDPP_HD inline std::size_t unit_base_union(const double* x1, std::size_t n1,
   const double* x2, std::size_t n2, double* ub)
@@ -202,8 +202,38 @@ NDPP_HD inline double interpolation_factor(double e, double e_lo, double e_hi)
   return e_hi - e_lo > 0. ? (e - e_lo) / (e_hi - e_lo) : 0.;
 }
 
-// Unit-base interpolation of two tabular densities with factor f
-// (interpolators._interpolate_Tabular with interp_type='unit-base'). The
+// Density of a tabular distribution at unit-base coordinate u (mapped with
+// inv = unit_base_inverse_width). The interval is found by comparing u with
+// the table's own mapped points, computed as unit_base_union computes them,
+// rather than from the point mapped back: that can land an ulp below a
+// tabulated point and, for histogram data, take the density of the interval
+// below for the whole interval.
+NDPP_HD inline double unit_base_pdf(const Tabular& t, double inv, double u)
+{
+  if (t.n < 2)
+    return 0.;
+  // Last i with mapped x[i] <= u, limited to the intervals
+  std::size_t lo = 0, hi = t.n;
+  while (lo < hi) {
+    const std::size_t mid = (lo + hi) / 2;
+    if (u < inv * (t.x[mid] - t.x[0])) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (lo == 0 || u > 1.)
+    return 0.;
+  std::size_t i = lo - 1;
+  if (i > t.n - 2)
+    i = t.n - 2;
+  // Clamp the mapped-back point into the interval
+  const double x =
+    dmin(dmax(t.x[0] + u * (t.x[t.n - 1] - t.x[0]), t.x[i]), t.x[i + 1]);
+  return tabular_pdf_in(t, i, x);
+}
+
+// Unit-base interpolation of two tabular densities with factor f. The
 // result has the lower table's interpolation law and is renormalized. x and
 // p need room for lo.n + hi.n points, and scratch for as many again; returns
 // the number of points.
@@ -213,10 +243,13 @@ NDPP_HD inline std::size_t interpolate_tabular_unit_base(const Tabular& lo,
   const std::size_t n = unit_base_union(lo.x, lo.n, hi.x, hi.n, scratch);
   const double dx_lo = lo.x[lo.n - 1] - lo.x[0];
   const double dx_hi = hi.x[hi.n - 1] - hi.x[0];
+  const double inv_lo = unit_base_inverse_width(lo.x, lo.n);
+  const double inv_hi = unit_base_inverse_width(hi.x, hi.n);
   for (std::size_t k = 0; k < n; ++k) {
     const double x_lo = lo.x[0] + scratch[k] * dx_lo;
     const double x_hi = hi.x[0] + scratch[k] * dx_hi;
-    p[k] = (1. - f) * tabular_pdf(lo, x_lo) + f * tabular_pdf(hi, x_hi);
+    p[k] = (1. - f) * unit_base_pdf(lo, inv_lo, scratch[k]) +
+           f * unit_base_pdf(hi, inv_hi, scratch[k]);
     x[k] = (1. - f) * x_lo + f * x_hi;
     // Densities made negative by round-off are zero
     if (p[k] < 0.)
@@ -239,8 +272,7 @@ NDPP_HD inline std::size_t interpolate_tabular_unit_base(const Tabular& lo,
   return n;
 }
 
-// Unit-base interpolation of two tabulated functions with factor f
-// (interpolators._interpolate_Tabulated1D with interp_type='unit-base'). The
+// Unit-base interpolation of two tabulated functions with factor f. The
 // result keeps the lower function's interpolation regions. x and y need room
 // for lo.n + hi.n points, and scratch for as many again; returns the number
 // of points.
@@ -261,8 +293,8 @@ NDPP_HD inline std::size_t interpolate_tabulated1d_unit_base(
   return n;
 }
 
-// Interpolation of two discrete distributions with factor f
-// (interpolators._interpolate_Discrete): the probability-weighted mixture of
+// Interpolation of two discrete distributions with factor f: the
+// probability-weighted mixture of
 // both tables' points, with f limited to [0, 1], coincident points merged,
 // and the probabilities renormalized. x and p need room for lo_n + hi_n
 // points; returns the number of points.
