@@ -50,17 +50,6 @@ inline constexpr double GL20_W[20] = {
     0.02030071490019374,
     0.008807003569576343};
 
-// Gauss-Legendre rule on [0, 1] of the Doppler free-gas kernel
-inline constexpr int GL2_X_N = 2;
-inline constexpr double GL2_X[2] = {
-    0.21132486540518713,
-    0.7886751345948129};
-
-inline constexpr int GL2_W_N = 2;
-inline constexpr double GL2_W[2] = {
-    0.5,
-    0.5};
-
 // Gauss-Legendre rule on [0, 1] of the accurate free-gas kernel
 inline constexpr int GL32_X_N = 32;
 inline constexpr double GL32_X[32] = {
