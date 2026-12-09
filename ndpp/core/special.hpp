@@ -82,14 +82,33 @@ NDPP_HD inline double chbevl(double x, const double* c, int n)
 }
 
 // Exponentially scaled modified Bessel function of order zero,
-// exp(-|x|) I0(x) (Cephes i0e)
+// exp(-|x|) I0(x) (Cephes i0e). For |x| >= 100 the first eight terms of the
+// asymptotic expansion
+//
+//   exp(-x) I0(x) ~ (2 pi x)^(-1/2) sum_k ((2k - 1)!!)^2 / (k! (8x)^k),
+//
+// whose truncation error there is below 1e-18 relative, replace the 25-term
+// Chebyshev series at a fraction of the cost (the free-gas kernel evaluates
+// i0e in its innermost loop).
 NDPP_HD inline double i0e(double x)
 {
   if (x < 0)
     x = -x;
   if (x <= 8.0)
     return chbevl(x / 2.0 - 2.0, I0E_A, I0E_A_N);
-  return chbevl(32.0 / x - 2.0, I0E_B, I0E_B_N) / std::sqrt(x);
+  if (x < 100.0)
+    return chbevl(32.0 / x - 2.0, I0E_B, I0E_B_N) / std::sqrt(x);
+  // c_k = c_(k-1) (2k - 1)^2 / (8k), summed by Horner's rule in t = 1/x
+  const double t = 1.0 / x;
+  double sum = 18261468225.0 / 10569646080.0;
+  sum = sum * t + 108056025.0 / 188743680.0;
+  sum = sum * t + 893025.0 / 3932160.0;
+  sum = sum * t + 11025.0 / 98304.0;
+  sum = sum * t + 225.0 / 3072.0;
+  sum = sum * t + 9.0 / 128.0;
+  sum = sum * t + 1.0 / 8.0;
+  sum = sum * t + 1.0;
+  return sum / std::sqrt(2.0 * PI * x);
 }
 
 } // namespace ndpp

@@ -36,8 +36,10 @@ out += ['// eval_legendre(n, mu) for every (n, mu) pair',
         arr('LEG_VAL', [eval_legendre(n, mu) for n, mu in pairs])]
 
 # Exponentially scaled modified Bessel function of order zero, on both
-# branches of the Chebyshev expansion (|x| <= 8 and |x| > 8)
-xs = [-20., -3., 0., 1e-8, 0.5, 2., 7.999, 8., 8.001, 15., 100., 1e4, 1e8]
+# branches of the Chebyshev expansion (|x| <= 8 and 8 < |x| < 100) and the
+# asymptotic expansion (|x| >= 100)
+xs = [-20., -3., 0., 1e-8, 0.5, 2., 7.999, 8., 8.001, 15., 99.999, 100.,
+      100.001, 150., 377.7, 1e3, 4321.5, 1e4, 1e6, 1e8, -1e3]
 out += ['// i0e(x)', arr('I0E_X', xs), arr('I0E_VAL', [i0e(x) for x in xs])]
 
 # brentq on the functions defined in test_optimize.cpp

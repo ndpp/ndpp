@@ -46,7 +46,11 @@ center-of-mass velocity to lie in the plane bisecting :math:`v` and
 :math:`v'`; at a distance :math:`r` from their midpoint in that plane the
 center-of-mass cosine is :math:`\omega = (r^2 - q^2/4) / (r^2 + q^2/4)`, and
 :math:`r` follows a Rice distribution, so the ratio is twice the expectation
-of the cosine PDF over it.
+of the cosine PDF over it. Each tabulated center-of-mass cosine :math:`w`
+corresponds to the distance :math:`r = (q/2) \sqrt{(1 + w) / (1 - w)}`,
+where the PDF has a kink (or a jump, for a histogram); the expectation is
+integrated piecewise between those distances so that the ratio, and with it
+the integrand of the outgoing energy integral, stays smooth.
 
 The computations are in the C++ core (``ndpp/core/freegas_sab.hpp``),
 written with an explicit stack and fixed-size arrays (no recursion or

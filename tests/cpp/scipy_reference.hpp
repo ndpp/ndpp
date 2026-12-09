@@ -534,8 +534,8 @@ inline constexpr double LEG_VAL[252] = {
     0x1.0000000000000p+0};
 
 // i0e(x)
-inline constexpr int I0E_X_N = 13;
-inline constexpr double I0E_X[13] = {
+inline constexpr int I0E_X_N = 21;
+inline constexpr double I0E_X[21] = {
     -0x1.4000000000000p+4,
     -0x1.8000000000000p+1,
     0x0.0p+0,
@@ -546,12 +546,20 @@ inline constexpr double I0E_X[13] = {
     0x1.0000000000000p+3,
     0x1.00083126e978dp+3,
     0x1.e000000000000p+3,
+    0x1.8ffef9db22d0ep+6,
     0x1.9000000000000p+6,
+    0x1.90010624dd2f2p+6,
+    0x1.2c00000000000p+7,
+    0x1.79b3333333333p+8,
+    0x1.f400000000000p+9,
+    0x1.0e18000000000p+12,
     0x1.3880000000000p+13,
-    0x1.7d78400000000p+26};
+    0x1.e848000000000p+19,
+    0x1.7d78400000000p+26,
+    -0x1.f400000000000p+9};
 
-inline constexpr int I0E_VAL_N = 13;
-inline constexpr double I0E_VAL[13] = {
+inline constexpr int I0E_VAL_N = 21;
+inline constexpr double I0E_VAL[21] = {
     0x1.6fbd7af5eb8d5p-4,
     0x1.f1aa2b7054e7ap-3,
     0x1.0000000000000p+0,
@@ -562,9 +570,17 @@ inline constexpr double I0E_VAL[13] = {
     0x1.25bf8fe241e6ap-3,
     0x1.25bab137d68bap-3,
     0x1.a9928e1a47571p-4,
+    0x1.4739dad70d8d5p-5,
     0x1.47396f57f4db2p-5,
+    0x1.473903d94619cp-5,
+    0x1.0b10b93f91f9ap-5,
+    0x1.506f36c48c95ep-6,
+    0x1.9d71158fd95e8p-7,
+    0x1.8dba2a49ab08ep-8,
     0x1.05743eaa6c2a5p-8,
-    0x1.4ea833d543424p-15};
+    0x1.a252442f16e48p-12,
+    0x1.4ea833d543424p-15,
+    0x1.9d71158fd95e8p-7};
 
 // brentq roots of the test functions
 inline constexpr int BRENTQ_ROOT_N = 4;

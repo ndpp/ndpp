@@ -15,7 +15,7 @@
 // uses adaptive Simpson quadrature, split at the incoming energy and at the
 // minimum outgoing energy of a target-at-rest collision, where it has kinks.
 // Anisotropic center-of-mass scattering is included exactly through
-// cm_weight. See ndpp/freegas_sab.pyx for the derivation.
+// cm_weight. See ndpp/freegas_sab.py for the derivation.
 //
 // The integrals use an explicit stack and fixed-size arrays (no recursion or
 // allocation).
@@ -53,26 +53,66 @@ struct Kernel {
   const double* cm_pdf;
 };
 
-// Center-of-mass cosine PDF at omega
-NDPP_HD inline double cm_pdf(const Kernel& k, double omega)
+// Index of the center-of-mass cosine PDF segment that holds omega: -1 below
+// the first cosine, n_cm - 1 at or above the last, else the i for which
+// cm_mu[i] <= omega < cm_mu[i + 1] (binary search)
+NDPP_HD inline int cm_segment(const Kernel& k, double omega)
 {
-  if (omega <= k.cm_mu[0])
-    return k.cm_pdf[0];
+  if (omega < k.cm_mu[0])
+    return -1;
   if (omega >= k.cm_mu[k.n_cm - 1])
+    return k.n_cm - 1;
+  int lo = 0;
+  int hi = k.n_cm - 1;
+  while (hi - lo > 1) {
+    const int mid = (lo + hi) / 2;
+    if (k.cm_mu[mid] <= omega) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+// Center-of-mass cosine PDF at omega on segment i (from cm_segment); the
+// PDF is held constant outside the tabulated cosines
+NDPP_HD inline double cm_pdf_on(const Kernel& k, int i, double omega)
+{
+  if (i < 0)
+    return k.cm_pdf[0];
+  if (i >= k.n_cm - 1)
     return k.cm_pdf[k.n_cm - 1];
-  int i = 0;
-  while (k.cm_mu[i + 1] < omega)
-    ++i;
   if (k.cm_histogram)
     return k.cm_pdf[i];
   const double f = (omega - k.cm_mu[i]) / (k.cm_mu[i + 1] - k.cm_mu[i]);
   return (1. - f) * k.cm_pdf[i] + f * k.cm_pdf[i + 1];
 }
 
+// Center-of-mass cosine PDF at omega
+NDPP_HD inline double cm_pdf(const Kernel& k, double omega)
+{
+  return cm_pdf_on(k, cm_segment(k, omega), omega);
+}
+
+// Number of equal panels the Rice integral of cm_weight is divided into
+// before it is split at the cosine PDF's breakpoints
+inline constexpr int CM_PANELS = 4;
+
 // Ratio of the anisotropic to the isotropic kernel at (Eout, mu): twice the
 // expectation of the CM cosine PDF over the Rice-distributed distance of the
 // center-of-mass velocity from the midpoint of v and v' (see
-// ndpp/freegas_sab.pyx). Exactly 1 for isotropic scattering.
+// ndpp/freegas_sab.py). Exactly 1 for isotropic scattering.
+//
+// The center-of-mass cosine omega(r) = (r^2 - q^2/4) / (r^2 + q^2/4)
+// increases with r, so each tabulated cosine w maps to the distance
+// r = (q/2) sqrt((1 + w) / (1 - w)), where the integrand has a kink (or, for
+// a histogram PDF, a jump). The integral over r is split at those distances
+// as well as into CM_PANELS equal panels, with 8-point Gauss-Legendre
+// quadrature on each piece, so that every piece is smooth. Integrating
+// across the kinks instead makes the ratio slightly noisy in Eout, and the
+// adaptive Simpson integration over Eout then subdivides many times more
+// than it needs to, more so the more cosines the table has.
 NDPP_HD inline double cm_weight(const Kernel& k, double Eout, double mu)
 {
   const double a = std::sqrt(k.Ein);
@@ -84,32 +124,61 @@ NDPP_HD inline double cm_weight(const Kernel& k, double Eout, double mu)
   const double q2 = qx * qx + qz * qz;
   const double dx = 0.5 * (k.awr + 1.) * b * sin_t;
   const double dz = 0.5 * (k.awr - 1.) * a + 0.5 * (k.awr + 1.) * b * mu;
-  double d_perp;
-  if (q2 > 0.) {
-    d_perp = std::fabs(dx * qz - dz * qx) / std::sqrt(q2);
-  } else {
-    d_perp = std::sqrt(dx * dx + dz * dz);
-  }
+  // With v = v' the center-of-mass cosine is 1 wherever the target is
+  if (q2 <= 0.)
+    return 2. * cm_pdf(k, 1.);
+  const double d_perp = std::fabs(dx * qz - dz * qx) / std::sqrt(q2);
   const double nu = d_perp / (k.awr + 1.);
   const double sigma2 = k.awr * k.kT / (2. * (k.awr + 1.) * (k.awr + 1.));
   const double sigma = std::sqrt(sigma2);
+  const double c = 0.25 * q2;
 
-  double r_lo = nu - 9. * sigma;
-  if (r_lo < 0.)
-    r_lo = 0.;
+  const double r_lo = dmax(nu - 9. * sigma, 0.);
   const double r_hi = nu + 9. * sigma;
-  const double h = r_hi - r_lo;
+  const double panel = (r_hi - r_lo) / CM_PANELS;
+
+  // PDF segment at the start, and the next cosine breakpoint
+  const double r2_lo = r_lo * r_lo;
+  int seg = cm_segment(k, (r2_lo - c) / (r2_lo + c));
+  int next = seg + 1;
+
   double total = 0., norm = 0.;
-  for (int i = 0; i < GL32_X_N; ++i) {
-    const double r = r_lo + h * GL32_X[i];
-    // Rice density (unnormalized; i0e keeps it finite)
-    const double p = GL32_W[i] * r *
-                     std::exp(-0.5 * (r - nu) * (r - nu) / sigma2) *
-                     i0e(r * nu / sigma2);
-    const double omega =
-      q2 > 0. ? (r * r - 0.25 * q2) / (r * r + 0.25 * q2) : 1.;
-    total += p * cm_pdf(k, omega);
-    norm += p;
+  double start = r_lo;
+  int n_panel = 1;
+  while (start < r_hi) {
+    // End of this piece: the next equal-panel boundary or breakpoint
+    double end = n_panel < CM_PANELS ? r_lo + n_panel * panel : r_hi;
+    double r_break = r_hi;
+    if (next < k.n_cm) {
+      const double w = k.cm_mu[next];
+      r_break = w >= 1. ? r_hi : std::sqrt(c * (1. + w) / (1. - w));
+    }
+    const bool at_break = r_break <= end;
+    if (at_break)
+      end = dmax(r_break, start);
+
+    // 8-point Gauss-Legendre quadrature on [start, end], on which the PDF
+    // is a single segment
+    const double half = 0.5 * (end - start);
+    const double mid = 0.5 * (end + start);
+    for (int i = 0; i < GL8_X_N; ++i) {
+      const double r = mid + half * GL8_X[i];
+      const double r2 = r * r;
+      // Rice density (unnormalized; i0e keeps it finite)
+      const double p = half * GL8_W[i] * r *
+                       std::exp(-0.5 * (r - nu) * (r - nu) / sigma2) *
+                       i0e(r * nu / sigma2);
+      total += p * cm_pdf_on(k, seg, (r2 - c) / (r2 + c));
+      norm += p;
+    }
+
+    start = end;
+    if (at_break) {
+      seg = next;
+      ++next;
+    } else {
+      ++n_panel;
+    }
   }
   return norm > 0. ? 2. * total / norm : 1.;
 }
