@@ -183,6 +183,8 @@ NDPP_HD inline double tabulated1d_scalar(const Tabulated1D& f, double x)
 // ndpp.distributions.pdf (zero outside the data; the last
 // interval's law at the top point; a zero-width interval gives its lower
 // value; non-finite results of the logarithmic laws become zero)
+NDPP_HD inline double tabular_pdf_in(const Tabular& t, std::size_t i, double x);
+
 NDPP_HD inline double tabular_pdf(const Tabular& t, double x)
 {
   if (!(x >= t.x[0] && x <= t.x[t.n - 1]))
@@ -191,6 +193,12 @@ NDPP_HD inline double tabular_pdf(const Tabular& t, double x)
   i = i == 0 ? 0 : i - 1;
   if (i > t.n - 2)
     i = t.n - 2;
+  return tabular_pdf_in(t, i, x);
+}
+
+// As tabular_pdf, on the known interval i (0 <= i <= n - 2) that holds x
+NDPP_HD inline double tabular_pdf_in(const Tabular& t, std::size_t i, double x)
+{
   const double x0 = t.x[i], x1 = t.x[i + 1], p0 = t.p[i], p1 = t.p[i + 1];
   double y;
   switch (t.interpolation) {

@@ -202,6 +202,37 @@ NDPP_HD inline double interpolation_factor(double e, double e_lo, double e_hi)
   return e_hi - e_lo > 0. ? (e - e_lo) / (e_hi - e_lo) : 0.;
 }
 
+// Density of a tabular distribution at unit-base coordinate u (mapped with
+// inv = unit_base_inverse_width). The interval is found by comparing u with
+// the table's own mapped points, computed as unit_base_union computes them,
+// rather than from the point mapped back: that can land an ulp below a
+// tabulated point and, for histogram data, take the density of the interval
+// below for the whole interval.
+NDPP_HD inline double unit_base_pdf(const Tabular& t, double inv, double u)
+{
+  if (t.n < 2)
+    return 0.;
+  // Last i with mapped x[i] <= u, limited to the intervals
+  std::size_t lo = 0, hi = t.n;
+  while (lo < hi) {
+    const std::size_t mid = (lo + hi) / 2;
+    if (u < inv * (t.x[mid] - t.x[0])) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (lo == 0 || u > 1.)
+    return 0.;
+  std::size_t i = lo - 1;
+  if (i > t.n - 2)
+    i = t.n - 2;
+  // Clamp the mapped-back point into the interval
+  const double x =
+    dmin(dmax(t.x[0] + u * (t.x[t.n - 1] - t.x[0]), t.x[i]), t.x[i + 1]);
+  return tabular_pdf_in(t, i, x);
+}
+
 // Unit-base interpolation of two tabular densities with factor f. The
 // result has the lower table's interpolation law and is renormalized. x and
 // p need room for lo.n + hi.n points, and scratch for as many again; returns
@@ -212,10 +243,13 @@ NDPP_HD inline std::size_t interpolate_tabular_unit_base(const Tabular& lo,
   const std::size_t n = unit_base_union(lo.x, lo.n, hi.x, hi.n, scratch);
   const double dx_lo = lo.x[lo.n - 1] - lo.x[0];
   const double dx_hi = hi.x[hi.n - 1] - hi.x[0];
+  const double inv_lo = unit_base_inverse_width(lo.x, lo.n);
+  const double inv_hi = unit_base_inverse_width(hi.x, hi.n);
   for (std::size_t k = 0; k < n; ++k) {
     const double x_lo = lo.x[0] + scratch[k] * dx_lo;
     const double x_hi = hi.x[0] + scratch[k] * dx_hi;
-    p[k] = (1. - f) * tabular_pdf(lo, x_lo) + f * tabular_pdf(hi, x_hi);
+    p[k] = (1. - f) * unit_base_pdf(lo, inv_lo, scratch[k]) +
+           f * unit_base_pdf(hi, inv_hi, scratch[k]);
     x[k] = (1. - f) * x_lo + f * x_hi;
     // Densities made negative by round-off are zero
     if (p[k] < 0.)

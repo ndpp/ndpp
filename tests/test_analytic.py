@@ -864,3 +864,23 @@ def test_legendre_angle_tables(angle):
     prob = np.array([0.25, 0.5, 0.25])
     # The linear tabulation of the PDF is accurate to about 1e-5
     assert np.allclose(result, np.outer(prob, coef[:4]), rtol=0., atol=2e-5)
+
+
+@pytest.mark.parametrize('Emax', [1.25e6, 1.3e6, 1.7e6, 1.8e6])
+def test_unit_base_histogram(Emax):
+    # Histogram outgoing energy tables interpolated between incoming
+    # energies: a unit-base point mapped back can land an ulp below a
+    # tabulated point (here 0.5 MeV for most Emax), which once took the
+    # density of the interval below for the whole interval. With identical
+    # tables the interpolated table is the same, so each group's
+    # probability is exact
+    x = np.array([0., 0.5e6, Emax])
+    p = np.array([1., 3., 3.]) / (0.5e6 + 3. * (Emax - 0.5e6))
+    table = _tabular(x, p, 'histogram')
+    energy = openmc.data.ContinuousTabular(
+        np.array([2]), np.array([2]), np.array([1e6, 3e6]), [table, table])
+    dist = openmc.data.UncorrelatedAngleEnergy(None, energy)
+    edges = np.array([0., 0.5e6, 2e7])
+    result = evaluate(dist, 2e6, edges, 1., order=0, center_of_mass=False)
+    ref = [0.5e6 * p[0], 1. - 0.5e6 * p[0]]
+    assert np.allclose(result[:, 0], ref, rtol=0., atol=1e-14)
