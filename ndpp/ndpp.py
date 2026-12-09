@@ -1091,9 +1091,13 @@ class Ndpp(object):
             g.create_dataset('inelastic', data=flattened)
             g.create_dataset("inelastic_g_min", data=g_out_bounds[:, 0])
             g.create_dataset("inelastic_g_max", data=g_out_bounds[:, 1])
+            # nu_inelastic can have non-zero groups of its own, so it has
+            # its own bounds
             g_out_bounds, flattened = _sparsify(self.inelastic_energy,
                                                 self.nu_inelastic)
             g.create_dataset('nu_inelastic', data=flattened)
+            g.create_dataset("nu_inelastic_g_min", data=g_out_bounds[:, 0])
+            g.create_dataset("nu_inelastic_g_max", data=g_out_bounds[:, 1])
 
         if self.chi_energy:
             for T, energy in self.chi_energy.items():
@@ -1200,7 +1204,15 @@ class Ndpp(object):
             self.inelastic = _unsparsify(inelastic_g_min, inelastic_g_max,
                                          inelastic_flat,
                                          (self.num_groups, self.num_angle))
-            self.nu_inelastic = _unsparsify(inelastic_g_min, inelastic_g_max,
+            # Files written before nu_inelastic had bounds of its own used
+            # the inelastic ones (which _unsparsify rejects if they do not
+            # fit)
+            if 'nu_inelastic_g_min' in group:
+                nu_g_min = group['nu_inelastic_g_min'][()] - 1
+                nu_g_max = group['nu_inelastic_g_max'][()] - 1
+            else:
+                nu_g_min, nu_g_max = inelastic_g_min, inelastic_g_max
+            self.nu_inelastic = _unsparsify(nu_g_min, nu_g_max,
                                             nu_inelastic_flat,
                                             (self.num_groups, self.num_angle))
 
@@ -1374,6 +1386,12 @@ def _unsparsify(g_min, g_max, flat_data, shape):
     ndpp.SparseScatters
         Scattering matrix at each incoming energy
 
+    Raises
+    ------
+    ValueError
+        If the group bounds do not account for exactly the rows of
+        flat_data
+
     """
     data = []
     orders = shape[-1]
@@ -1383,9 +1401,14 @@ def _unsparsify(g_min, g_max, flat_data, shape):
         ein_data = np.zeros(shape)
         if g_min[ei] != -1:
             for gout in range(g_min[ei], g_max[ei] + 1):
+                if i >= twod_data.shape[0]:
+                    raise ValueError('Group bounds exceed the stored data')
                 ein_data[gout, :] = twod_data[i, :]
                 i += 1
         data.append(SparseScatter(ein_data))
+    if i != twod_data.shape[0]:
+        raise ValueError(f'Group bounds use {i} of the {twod_data.shape[0]} '
+                         'stored rows')
     data = SparseScatters(data)
     return data
 

@@ -159,3 +159,34 @@ def test_delayed_groups_counted_on_partial_fission():
     assert dense.shape[2] == 2 + n_delayed
     # (the first energy is the shared threshold, where nothing is open)
     assert np.all(dense[1:, :, 2:].sum(axis=1) > 0.)
+
+
+def test_nu_inelastic_hdf5_round_trip(tmp_path):
+    # nu_inelastic can have non-zero outgoing groups that the plain
+    # inelastic matrix lacks (or the reverse), so it is written with bounds
+    # of its own and must read back unchanged
+    import h5py
+    from ndpp.sparsescatter import SparseScatter, SparseScatters
+    n = _ndpp(CASES['continuum']())
+    shape = (n.num_groups, n.num_angle)
+    rng = np.random.default_rng(3)
+    plain, nu = [], []
+    for ei in range(3):
+        m = np.zeros(shape)
+        m[1:3, :] = rng.random((2, shape[1]))
+        plain.append(m)
+        m = np.zeros(shape)
+        m[0:shape[0] - ei, :] = rng.random((shape[0] - ei, shape[1]))
+        nu.append(m)
+    n.inelastic_energy = np.array([1e6, 1e7, 2e7])
+    n.inelastic = SparseScatters([SparseScatter(m) for m in plain])
+    n.nu_inelastic = SparseScatters([SparseScatter(m) for m in nu])
+    path = tmp_path / 'ndpp.h5'
+    with h5py.File(path, 'w') as f:
+        n.to_hdf5(f)
+    m = _ndpp(CASES['continuum']())
+    with h5py.File(path, 'r') as f:
+        m.from_hdf5(f[n.name])
+    for ei in range(3):
+        assert np.array_equal(m.inelastic[ei].toarray(), plain[ei])
+        assert np.array_equal(m.nu_inelastic[ei].toarray(), nu[ei])
