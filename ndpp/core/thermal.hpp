@@ -1,14 +1,10 @@
-// Thermal scattering (S(alpha,beta)) results at an incoming energy: the C++
-// counterpart of ndpp.evaluators.do_sab and the functions it calls.
+// Thermal scattering (S(alpha,beta)) results at an incoming energy.
 //
 // A ThermalTable holds the inelastic data of one temperature, either as
 // discrete equiprobable outgoing energies and cosines or as results already
 // integrated at each tabulated incoming energy (continuous data), and the
 // elastic components (coherent Bragg edges, or incoherent discrete or
-// analytic cosines). evaluate() follows the Python operation by operation, so
-// its results are those of the Python driver; the analytic incoherent elastic
-// kernel differs only by the last-bit differences of NumPy's and the C
-// library's exponentials.
+// analytic cosines).
 #pragma once
 
 #include "common.hpp"
@@ -38,8 +34,17 @@ NDPP_HD inline std::size_t bisect_left(
 // Elastic components
 //==============================================================================
 
+// Lab cosine bin of a cosine, with a cosine on the upper boundary of the
+// last bin (mu = 1) in that bin
+NDPP_HD inline int clipped_bin(const Settings& s, double mu)
+{
+  int k = static_cast<int>(bisect(s.mus, mu, 0, s.n_mus)) - 1;
+  const int na = s.n_mus - 1;
+  return k < 0 ? 0 : (k > na - 1 ? na - 1 : k);
+}
+
 // One elastic component of a thermal scattering table, with its cross
-// section (see ndpp.evaluators.sab_elastic_parts)
+// section (see ndpp.thermal.sab_elastic_parts)
 struct ThermalElastic {
   enum Kind : int {
     COHERENT = 0,            // Bragg edges (openmc.data.CoherentElasticAE)
@@ -66,8 +71,8 @@ struct ThermalElastic {
   int n_mu;
 
   // INCOHERENT: Debye-Waller integral of the distribution [1/eV] and the
-  // Gauss-Legendre rule of the Legendre moments (evaluators._IE_POINTS and
-  // _IE_WEIGHTS)
+  // Gauss-Legendre rule of the Legendre moments (ndpp.thermal.IE_POINTS and
+  // IE_WEIGHTS)
   double debye_waller;
   const double* gl_x;
   const double* gl_w;
@@ -108,15 +113,8 @@ struct ThermalElastic {
   }
 
 private:
-  // Bin of a cosine, as numpy.clip(numpy.digitize(mu, mus) - 1, 0, n - 1)
-  NDPP_HD static int clipped_bin(const Settings& s, double mu)
-  {
-    int k = static_cast<int>(bisect(s.mus, mu, 0, s.n_mus)) - 1;
-    const int na = s.n_mus - 1;
-    return k < 0 ? 0 : (k > na - 1 ? na - 1 : k);
-  }
-
-  // As evaluators._coherent_elastic
+  // Coherent elastic scattering: each Bragg edge below Ein scatters to the
+  // lab cosine 1 - 2 E_i / Ein without a change of energy
   NDPP_HD void coherent(
     double Ein, const Settings& s, double* work, double* out) const
   {
@@ -148,7 +146,8 @@ private:
     }
   }
 
-  // As evaluators._incoherent_elastic_discrete
+  // Discrete incoherent elastic scattering: equiprobable cosines,
+  // interpolated linearly between the tabulated incoming energies
   NDPP_HD void incoherent_discrete(
     double Ein, const Settings& s, double* work, double* out) const
   {
@@ -189,7 +188,8 @@ private:
     return bound_xs / 2.0 * (1 - std::exp(-4 * E * W)) / (2 * E * W);
   }
 
-  // As evaluators._incoherent_elastic
+  // Analytic incoherent elastic scattering: cosine density proportional to
+  // exp(-2 Ein W (1 - mu))
   NDPP_HD void incoherent(
     double Ein, const Settings& s, double* work, double* out) const
   {
@@ -232,15 +232,14 @@ private:
 // Thermal scattering tables
 //==============================================================================
 
-// The thermal scattering data of one temperature, as the arguments of
-// evaluators.do_sab
+// The thermal scattering data of one temperature
 struct ThermalTable {
   // Inelastic cross section, tabulated on the incoming energies of the
   // discrete data
   Tabulated1D inelastic_xs;
   bool continuous;
 
-  // Discrete inelastic data (evaluators._do_sab_inelastic): outgoing
+  // Discrete inelastic data: outgoing
   // energies [eV] indexed by [incoming energy, outgoing energy], cosines by
   // [incoming energy, outgoing energy, cosine], and the weight of each
   // outgoing energy divided by the number of cosines
@@ -250,7 +249,7 @@ struct ThermalTable {
   int n_eout;
   int n_mu;
 
-  // Continuous inelastic data (evaluators.sab_table_results): the
+  // Continuous inelastic data: the
   // normalized results at each tabulated incoming energy [eV], indexed by
   // [table, outgoing group, order or bin]
   const double* energy;
@@ -281,8 +280,8 @@ struct ThermalTable {
   }
   NDPP_HD std::size_t int_workspace_size() const { return 0; }
 
-  // Results at Ein into out (n_groups x n_angle values), as
-  // evaluators.do_sab
+  // Results at Ein into out (n_groups x n_angle values): the sum of the
+  // inelastic and elastic components
   NDPP_HD int evaluate(
     double Ein, const Settings& s, double* work, int*, double* out) const
   {
@@ -321,7 +320,8 @@ struct ThermalTable {
   }
 
 private:
-  // As evaluators.sab_table_results
+  // Continuous inelastic data between the tabulated incoming energies: the
+  // nearest table (as OpenMC samples the data) or a linear interpolation
   NDPP_HD int inelastic_tables(double Ein, const Settings& s, double* out) const
   {
     const int n = s.n_groups() * s.n_angle();
@@ -351,7 +351,8 @@ private:
     return EVAL_OK;
   }
 
-  // As evaluators._do_sab_inelastic
+  // Discrete inelastic data: outgoing energies and cosines interpolated
+  // linearly between the tabulated incoming energies
   NDPP_HD int inelastic_discrete(
     double Ein, const Settings& s, double* mus, double* out) const
   {
@@ -360,11 +361,11 @@ private:
     if (Ein < x[0] || Ein > x[ne - 1])
       return EVAL_OK;
 
-    // numpy.searchsorted(x, Ein) - 1, which is -1 (the last point, as
-    // numpy indexes) when Ein is the first point
+    // The interval holding Ein (the interval below a tabulated energy, and
+    // the first one at the first point)
     long j = static_cast<long>(bisect_left(x, Ein, 0, ne)) - 1;
-    const long j0 = j < 0 ? ne - 1 : j;
-    const long j1 = j + 1;
+    const long j0 = j < 0 ? 0 : j;
+    const long j1 = j0 + 1;
     const double f = (Ein - x[j0]) / (x[j1] - x[j0]);
     const double xs_val = tabulated1d_scalar(inelastic_xs, Ein);
 
@@ -384,15 +385,8 @@ private:
       const double wgt_xs = wgt[eo] * xs_val;
       double* r = out + g * na;
       if (!s.legendre) {
-        for (int u = 0; u < n_mu; ++u) {
-          long k = static_cast<long>(bisect(s.mus, mus[u], 0, s.n_mus)) - 1;
-          // numpy indexes -1 as the last bin; past the last one it raises
-          if (k < 0)
-            k += na;
-          if (k >= na)
-            return EVAL_UNSUPPORTED;
-          r[k] += wgt_xs;
-        }
+        for (int u = 0; u < n_mu; ++u)
+          r[clipped_bin(s, mus[u])] += wgt_xs;
       } else {
         for (int u = 0; u < n_mu; ++u) {
           for (int l = 0; l < na; ++l)

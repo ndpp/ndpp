@@ -1,17 +1,201 @@
-"""Tests of the per-table treatment of continuous S(a,b) inelastic data."""
+"""Tests of thermal scattering (S(a,b)) processing against independent
+references.
+
+Each test builds a small openmc.data.ThermalScattering library and evaluates
+the C++ table that :class:`ndpp.Ndpp` builds from it at single incoming
+energies (:func:`ndpp._core.evaluate_thermal`), comparing with references
+computed directly from the definitions of the data.
+
+"""
 
 import numpy as np
 import pytest
+from scipy import integrate
+from scipy.special import eval_legendre
 
 import openmc.data
+import openmc.mgxs
+from openmc.data import K_BOLTZMANN
 
-from ndpp.evaluators import sab_table_breakpoints, sab_table_results
+import ndpp
+from ndpp import _core
+from ndpp.ndpp import FREEGAS_TOLERANCE
+from ndpp.tables import thermal_table
+from ndpp.thermal import sab_table_breakpoints
+
+T = 294
+STR_T = f'{T}K'
+KT = T * K_BOLTZMANN
+AWR = 11.9
+EDGES = np.array([0., 0.01, 0.05, 0.625, 1e3, 2e7])
+ORDER = 3
 
 
+def _library(inelastic_xs, inelastic_dist, elastic=None):
+    """A thermal scattering library with the given data at T."""
+    tsl = openmc.data.ThermalScattering('c_Test', AWR, 10., [KT])
+    tsl.inelastic = openmc.data.ThermalScatteringReaction(
+        {STR_T: inelastic_xs}, {STR_T: inelastic_dist})
+    if elastic is not None:
+        xs, dist = elastic
+        tsl.elastic = openmc.data.ThermalScatteringReaction(
+            {STR_T: xs}, {STR_T: dist})
+    return tsl
+
+
+def _no_inelastic():
+    """Inelastic data with a zero cross section, to test elastic data."""
+    Ein = np.array([1e-5, 10.])
+    dist = openmc.data.IncoherentInelasticAEDiscrete(
+        np.array([[0.5 * E, 2. * E] for E in Ein]),
+        np.zeros((2, 2, 2)), skewed=False)
+    return openmc.data.Tabulated1D(Ein, [0., 0.]), dist
+
+
+def _evaluate(tsl, Ein, order=ORDER, mus=None):
+    """Results at Ein, as ndpp.Ndpp computes them."""
+    fmt = 'legendre' if mus is None else 'histogram'
+    # ndpp.Ndpp builds its grids from the group structure with its lowest
+    # boundary raised from zero (as Ndpp.process does)
+    groups = openmc.mgxs.EnergyGroups(EDGES.copy())
+    groups.group_edges[0] = 1e-5
+    n = ndpp.Ndpp(tsl.name, None, False, groups, fmt,
+                  order if mus is None else len(mus) - 1, library=tsl,
+                  num_threads=1)
+    table, _ = n._thermal_table(KT, STR_T, mus)
+    legendre = mus is None
+    return _core.evaluate_thermal(
+        table, Ein, EDGES, legendre, order if legendre else 0, mus, None,
+        None, AWR, KT, 0., FREEGAS_TOLERANCE)
+
+
+def _moments(mus, weights, order=ORDER):
+    """sum_i w_i P_l(mu_i) for l = 0..order."""
+    return np.array([np.sum(weights * eval_legendre(l, np.asarray(mus)))
+                     for l in range(order + 1)])
+
+
+def _group(E):
+    return int(np.searchsorted(EDGES, E, side='right')) - 1
+
+
+@pytest.mark.parametrize('Ein', [3e-3, 0.02, 0.2])
+def test_coherent_elastic(Ein):
+    # Each Bragg edge E_i below Ein scatters with probability s_i / Ein
+    # (s_i the increments of the cumulative factors) to the lab cosine
+    # 1 - 2 E_i / Ein, without a change of energy
+    edges = np.array([2e-3, 5e-3, 1.2e-2, 3e-2, 0.1])
+    factors = np.cumsum([0.01, 0.02, 0.015, 0.03, 0.02])
+    xs = openmc.data.CoherentElastic(edges, factors)
+    dist = openmc.data.CoherentElasticAE(xs)
+    tsl = _library(*_no_inelastic(), elastic=(xs, dist))
+    result = _evaluate(tsl, Ein)
+
+    below = edges < Ein
+    s = np.diff(np.concatenate(([0.], factors)))[below]
+    ref = np.zeros((len(EDGES) - 1, ORDER + 1))
+    ref[_group(Ein)] = _moments(1. - 2. * edges[below] / Ein, s / Ein)
+    assert np.allclose(result, ref, rtol=1e-13, atol=0.)
+
+
+@pytest.mark.parametrize('Ein', [1e-3, 0.03, 1.5])
+def test_incoherent_elastic(Ein):
+    # Analytic incoherent elastic scattering: cosine PDF proportional to
+    # exp(-2 E W (1 - mu)), cross section sigma_b / 2 (1 - exp(-4 E W)) /
+    # (2 E W)
+    bound_xs, W = 80., 2.5
+    xs = openmc.data.IncoherentElastic(bound_xs, W)
+    dist = openmc.data.IncoherentElasticAE(W)
+    tsl = _library(*_no_inelastic(), elastic=(xs, dist))
+    result = _evaluate(tsl, Ein)
+
+    def pdf(mu):
+        return np.exp(-2. * Ein * W * (1. - mu))
+
+    norm = integrate.quad(pdf, -1., 1.)[0]
+    ref = np.zeros((len(EDGES) - 1, ORDER + 1))
+    for l in range(ORDER + 1):
+        ref[_group(Ein), l] = xs(Ein) * integrate.quad(
+            lambda mu: pdf(mu) * eval_legendre(l, mu), -1., 1.,
+            epsabs=0., epsrel=1e-13)[0] / norm
+    # The higher moments of this nearly isotropic distribution are tiny
+    assert np.allclose(result, ref, rtol=0., atol=1e-13 * ref[:, 0].sum())
+
+
+def test_incoherent_elastic_discrete():
+    # Equiprobable cosines at each tabulated incoming energy; between two
+    # tabulated energies the cosines are interpolated linearly, as OpenMC
+    # samples this data
+    Ein_tab = np.array([1e-3, 2e-2, 1.])
+    mu_out = np.array([np.linspace(-0.8, 0.95, 6),
+                       np.linspace(-0.5, 0.99, 6),
+                       np.linspace(0.2, 1., 6)])
+    xs = openmc.data.Tabulated1D(Ein_tab, [2., 3., 4.])
+    dist = openmc.data.IncoherentElasticAEDiscrete(mu_out)
+    tsl = _library(*_no_inelastic(), elastic=(xs, dist))
+    for Ein in (2e-2, 0.5):
+        f = (Ein - Ein_tab[1]) / (Ein_tab[2] - Ein_tab[1])
+        mus = (1. - f) * mu_out[1] + f * mu_out[2]
+        sigma = 3. + f
+        result = _evaluate(tsl, Ein)
+        ref = np.zeros((len(EDGES) - 1, ORDER + 1))
+        ref[_group(Ein)] = _moments(mus, np.full(6, sigma / 6.))
+        assert np.allclose(result, ref, rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.parametrize('skewed', [False, True])
+def test_discrete_inelastic(skewed):
+    # At a tabulated incoming energy, each outgoing energy has weight 1 / N
+    # (with skewed data the first and last two have relative weights 0.1 and
+    # 0.4) and each of its cosines an equal share of it
+    Ein_tab = np.array([1e-3, 0.1, 1.])
+    n_eout, n_mu = 6, 4
+    rng = np.random.default_rng(3)
+    e_out = np.array([E * np.sort(rng.uniform(0.05, 3., n_eout))
+                      for E in Ein_tab])
+    mu_out = rng.uniform(-1., 1., (len(Ein_tab), n_eout, n_mu))
+    xs = openmc.data.Tabulated1D(Ein_tab, [5., 4., 3.])
+    dist = openmc.data.IncoherentInelasticAEDiscrete(e_out, mu_out,
+                                                     skewed=skewed)
+    tsl = _library(xs, dist)
+
+    i = 1
+    result = _evaluate(tsl, Ein_tab[i])
+    w = np.ones(n_eout)
+    if skewed:
+        w[[0, -1]] = 0.1
+        w[[1, -2]] = 0.4
+    w /= w.sum()
+    ref = np.zeros((len(EDGES) - 1, ORDER + 1))
+    for j in range(n_eout):
+        ref[_group(e_out[i, j])] += _moments(
+            mu_out[i, j], np.full(n_mu, 4. * w[j] / n_mu))
+    assert np.allclose(result, ref, rtol=1e-12, atol=1e-15)
+
+    # The histogram bins of each outgoing energy hold its cosines
+    mus = np.linspace(-1., 1., 9)
+    result = _evaluate(tsl, Ein_tab[i], mus=mus)
+    ref = np.zeros((len(EDGES) - 1, len(mus) - 1))
+    for j in range(n_eout):
+        k = np.searchsorted(mus, mu_out[i, j], side='right') - 1
+        np.add.at(ref[_group(e_out[i, j])], k, 4. * w[j] / n_mu)
+    assert np.allclose(result, ref, rtol=1e-12, atol=1e-15)
+
+
+# Continuous inelastic data is integrated once per tabulated incoming
+# energy; these tests give the per-table results directly
 ENERGY = np.array([1., 2., 4.])
 # Distinct per-table results, indexed by [table, group, order]
 TABLES = np.arange(3 * 2 * 2, dtype=float).reshape(3, 2, 2) + 1.
 XS = openmc.data.Tabulated1D([0.5, 10.], [3., 3.])
+TWO_GROUPS = np.array([0., 5., 20.])
+
+
+def _continuous(Ein, nearest):
+    table = thermal_table(XS, (ENERGY, TABLES, nearest), True, [], 10.)
+    return _core.evaluate_thermal(
+        table, Ein, TWO_GROUPS, True, 1, None, None, None, AWR, KT, 0.,
+        FREEGAS_TOLERANCE)
 
 
 @pytest.mark.parametrize('Ein, expected', [
@@ -20,15 +204,13 @@ XS = openmc.data.Tabulated1D([0.5, 10.], [3., 3.])
 def test_nearest_table(Ein, expected):
     # As OpenMC samples continuous S(a,b) data: the nearest table, and the
     # lower one at a midpoint
-    result = sab_table_results(Ein, ENERGY, TABLES, True, XS)
-    assert np.array_equal(result, 3. * TABLES[expected])
+    assert np.array_equal(_continuous(Ein, True), 3. * TABLES[expected])
 
 
 def test_linear_between_tables():
-    result = sab_table_results(3., ENERGY, TABLES, False, XS)
-    assert np.allclose(result, 3. * 0.5 * (TABLES[1] + TABLES[2]))
-    assert np.allclose(sab_table_results(2., ENERGY, TABLES, False, XS),
-                       3. * TABLES[1])
+    assert np.allclose(_continuous(3., False),
+                       3. * 0.5 * (TABLES[1] + TABLES[2]))
+    assert np.allclose(_continuous(2., False), 3. * TABLES[1])
 
 
 def test_breakpoints():
@@ -41,6 +223,5 @@ def test_breakpoints():
     # The result changes table exactly between the two points at a midpoint
     for mid in (1.5, 3.):
         above = np.nextafter(mid, np.inf)
-        lo = sab_table_results(mid, ENERGY, TABLES, True, XS)
-        hi = sab_table_results(above, ENERGY, TABLES, True, XS)
-        assert not np.array_equal(lo, hi)
+        assert not np.array_equal(_continuous(mid, True),
+                                  _continuous(above, True))

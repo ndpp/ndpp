@@ -1,9 +1,10 @@
 """Tests of the NDPP kernels against independently computed references.
 
-The fast tests use deterministic quadrature references (several were first
-derived in the Sage worksheets of the legacy Fortran test suite); the slow
-tests compare against exact-kinematics Monte Carlo sampling and a brute-force
-double integral of the free-gas kernel.
+Each distribution is evaluated by the C++ core at single incoming energies
+(see kernels.py). The fast tests use deterministic quadrature references
+(several were first derived in the Sage worksheets of the legacy Fortran test
+suite); the slow tests compare against exact-kinematics Monte Carlo
+sampling.
 
 """
 
@@ -15,31 +16,19 @@ from scipy.special import eval_legendre
 import openmc.data
 import openmc.stats
 
-from ndpp.integrators import integrate_generic, integrate_twobody_cm_TAR
-from ndpp.interpolators import interpolate_distribution
+from kernels import evaluate, linear_angle, normalize as _normalize, \
+    tabular
 
 ORDER = 5
 
 
 def _tabular(x, p, interpolation='linear-linear'):
-    x = np.asarray(x, float)
-    p = np.asarray(p, float)
-    t = openmc.stats.Tabular(x, p, interpolation)
-    t.c = np.concatenate(([0.], np.cumsum(0.5 * (p[:-1] + p[1:]) *
-                                          np.diff(x))))
-    return t
+    return tabular(x, p, interpolation)
 
 
 def _angle(b):
     """Angular distribution 0.5 (1 + b mu) at every incoming energy."""
-    mu = np.array([-1., 1.])
-    t = _tabular(mu, 0.5 * (1. + b * mu))
-    return openmc.data.AngleDistribution(np.array([1e-5, 2e7]), [t, t])
-
-
-def _normalize(m):
-    m = np.asarray(m)
-    return m / m[:, 0].sum()
+    return linear_angle(b)
 
 
 def _tar_reference(Ein, awr, b, edges, order):
@@ -84,7 +73,7 @@ def _tar_reference(Ein, awr, b, edges, order):
 def test_twobody_tar(awr, Ein, edges, b):
     edges = np.array(edges)
     dist = openmc.data.UncorrelatedAngleEnergy(_angle(b))
-    result = integrate_twobody_cm_TAR(dist, Ein, edges, awr, 0., ORDER, None)
+    result = evaluate(dist, Ein, edges, awr, order=ORDER)
     ref = _tar_reference(Ein, awr, b, edges, ORDER)
     # For hydrogen the lab-frame density is singular at mu = 0 (E -> 0), which
     # limits the accuracy of the lab-frame quadrature in the lowest group
@@ -95,16 +84,19 @@ def test_twobody_tar(awr, Ein, edges, b):
 def test_angular_interpolation():
     # Sage worksheet integrate_file6_leg_reference, case 2: isotropic at
     # Ein = 1 and 0.5 (mu + 1) at Ein = 3 give, at Ein = 2, the PDF
-    # 0.5 + 0.25 mu, whose Legendre moments are [1, 1/6, 0, ...]
+    # 0.5 + 0.25 mu, whose Legendre moments are [1, 1/6, 0, ...]; here as
+    # lab-frame data with a single outgoing group
     mu = np.array([-1., 1.])
     adist = openmc.data.AngleDistribution(
         np.array([1., 3.]), [_tabular(mu, [0.5, 0.5]),
                              _tabular(mu, [0., 1.])])
-    mid = interpolate_distribution(adist, 2.)
-    x, w = np.polynomial.legendre.leggauss(16)
-    pdf = np.interp(x, mid.x, mid.p)
-    moments = [np.sum(w * pdf * eval_legendre(l, x)) for l in range(ORDER + 1)]
-    assert np.allclose(moments, [1., 1. / 6., 0., 0., 0., 0.], atol=1e-14)
+    eout = _tabular([0., 2.], [0.5, 0.5])
+    energy = openmc.data.ContinuousTabular(
+        np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout])
+    dist = openmc.data.UncorrelatedAngleEnergy(adist, energy)
+    result = evaluate(dist, 2., [0., 3.], 1., order=ORDER,
+                      center_of_mass=False)
+    assert np.allclose(result[0], [1., 1. / 6., 0., 0., 0., 0.], atol=1e-14)
 
 
 def _mc_cm_uncorrelated(awr, Ein, ex, ep, b, edges, order, n, seed=7):
@@ -145,8 +137,7 @@ def test_cm_uncorrelated_monte_carlo(b):
         np.array([2]), np.array([2]), np.array([1e-5, 2e7]),
         [_tabular(ex, ep), _tabular(ex, ep)])
     dist = openmc.data.UncorrelatedAngleEnergy(_angle(b), edist)
-    result = integrate_generic(dist, Ein, edges, awr, 3, None, None, None,
-                               True)
+    result = evaluate(dist, Ein, edges, awr, order=3)
     ref = _mc_cm_uncorrelated(awr, Ein, ex, ep, b, edges, 3, 20_000_000)
     # Statistical uncertainty of the reference is about 1e-4
     assert np.allclose(_normalize(result), ref, rtol=0., atol=4e-4)
@@ -166,10 +157,7 @@ def test_correlated_lab():
     dist = openmc.data.CorrelatedAngleEnergy(
         np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout],
         [mu_tables, mu_tables])
-    from ndpp.ndpp import initialize_quadrature
-    mus_grid, wgts = initialize_quadrature(ORDER)
-    result = integrate_generic(dist, 2., edges, 1., ORDER, None, mus_grid,
-                               wgts, False)
+    result = evaluate(dist, 2., edges, 1., order=ORDER, center_of_mass=False)
     prob = np.array([0.25, 0.5, 0.25])
     ref = np.zeros((3, ORDER + 1))
     ref[:, 0] = prob
@@ -289,23 +277,23 @@ def test_freegas_histogram_consistent_with_legendre():
 
 
 def test_freegas_dispatch():
-    # Isotropic CM elastic scattering with the constant cross section kernel
-    # uses ndpp.freegas_sab
+    # Isotropic CM elastic scattering below the free-gas cutoff uses
+    # ndpp.freegas_sab
     from ndpp.freegas_sab import freegas_legendre
-    from ndpp.integrators import integrate_twobody_cm_freegas
-    from ndpp.ndpp import initialize_quadrature
-    from ndpp.twobody_fgk import set_freegas_method
-    set_freegas_method(True)
     angle = openmc.data.AngleDistribution(
         [1e-5, 2e7], [openmc.stats.Uniform(-1., 1.)] * 2)
     dist = openmc.data.UncorrelatedAngleEnergy(angle, None)
-    xs = openmc.data.Tabulated1D([1e-5, 2e7], [20., 20.])
     edges = np.array([0., 0.625, 2e7])
-    mus_grid, wgts = initialize_quadrature(2)
-    result = integrate_twobody_cm_freegas(dist, 1., edges, 2, None, AWR_H1,
-                                          KT, xs, mus_grid, wgts)
+    result = evaluate(dist, 1., edges, AWR_H1, order=2, kT=KT,
+                      freegas_cutoff=1e3)
     ref = freegas_legendre(1., AWR_H1, KT, edges, 2, 1e-7)
-    assert np.array_equal(result, ref)
+    assert np.allclose(result, ref, rtol=1e-14, atol=0.)
+    # Above the cutoff the target is at rest, so there is no upscattering
+    edges = np.array([0., 0.625, 1.5, 2e7])
+    assert evaluate(dist, 1., edges, AWR_H1, order=2, kT=KT,
+                    freegas_cutoff=1e3)[2, 0] > 0.
+    assert evaluate(dist, 1., edges, AWR_H1, order=2, kT=KT,
+                    freegas_cutoff=0.5)[2, 0] == 0.
 
 
 def _mc_freegas_anisotropic(awr, Ein, kT, edges, order, b, n, seed=3,
@@ -359,21 +347,15 @@ def _mc_freegas_anisotropic(awr, Ein, kT, edges, order, b, n, seed=3,
 @pytest.mark.parametrize('awr, Ein', [(AWR_H1, 0.1), (AWR_H1, 1000.),
                                       (AWR_O16, 1.)])
 def test_freegas_anisotropic_monte_carlo(awr, Ein):
-    # A strongly anisotropic center-of-mass distribution, through the
-    # integrator's dispatch from tabulated angular data
-    from ndpp.integrators import integrate_twobody_cm_freegas
-    from ndpp.ndpp import initialize_quadrature
-    from ndpp.twobody_fgk import set_freegas_method
-    set_freegas_method(True)
+    # A strongly anisotropic center-of-mass distribution, from tabulated
+    # angular data
     b = 0.6
     table = _tabular([-1., 1.], [0.5 * (1. - b), 0.5 * (1. + b)])
     angle = openmc.data.AngleDistribution([1e-5, 2e7], [table, table])
     dist = openmc.data.UncorrelatedAngleEnergy(angle, None)
-    xs = openmc.data.Tabulated1D([1e-5, 2e7], [20., 20.])
     edges = Ein * np.array([0., 0.2, 0.5, 0.8, 0.95, 1., 1.2, 3., 1e3])
-    mus_grid, wgts = initialize_quadrature(2)
-    result = integrate_twobody_cm_freegas(dist, Ein, edges, 2, None, awr, KT,
-                                          xs, mus_grid, wgts)
+    result = evaluate(dist, Ein, edges, awr, order=2, kT=KT,
+                      freegas_cutoff=1e4)
     result /= result[:, 0].sum()
     ref = _mc_freegas_anisotropic(awr, Ein, KT, edges, 2, b, 10_000_000)
     # Statistical uncertainty of the reference is about 1e-4
@@ -462,7 +444,7 @@ def test_twobody_tar_histogram(awr, Ein, edges, b):
     edges = np.array(edges)
     mus = np.linspace(-1., 1., 9)
     dist = openmc.data.UncorrelatedAngleEnergy(_angle(b))
-    result = integrate_twobody_cm_TAR(dist, Ein, edges, awr, 0., None, mus)
+    result = evaluate(dist, Ein, edges, awr, mus=mus)
     assert np.all(result >= 0.)
     ref = _tar_histogram_reference(Ein, awr, b, edges, mus)
     # The midpoint-rule reference is accurate to about 1e-6
@@ -474,15 +456,12 @@ def test_uncorrelated_lab_legendre(b):
     # Lab-frame uncorrelated data with cosine PDF 0.5 (1 + b mu) has Legendre
     # moments [1, b / 3, 0, ...] times each group's probability; the outgoing
     # energy PDF is uniform on [0, 2]
-    from ndpp.ndpp import initialize_quadrature
     edges = np.array([0., 0.5, 1.5, 3.])
     eout = _tabular([0., 2.], [0.5, 0.5])
     energy = openmc.data.ContinuousTabular(
         np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout])
     dist = openmc.data.UncorrelatedAngleEnergy(_angle(b), energy)
-    mus_grid, wgts = initialize_quadrature(ORDER)
-    result = integrate_generic(dist, 2., edges, 1., ORDER, None, mus_grid,
-                               wgts, False)
+    result = evaluate(dist, 2., edges, 1., order=ORDER, center_of_mass=False)
     prob = np.array([0.25, 0.5, 0.25])
     ref = np.zeros((3, ORDER + 1))
     ref[:, 0] = prob
@@ -490,19 +469,23 @@ def test_uncorrelated_lab_legendre(b):
     assert np.allclose(result, ref, rtol=0., atol=1e-12)
 
 
-def test_correlated_top_outgoing_energy():
-    # At the top tabulated outgoing energy the nearest angular distribution
-    # is the last one; looking up its (non-existent) upper neighbor used to
-    # read past the end of the outgoing energy grid
-    from ndpp.correlated import Correlated
+def test_correlated_nearest_cosine_table():
+    # Between two tabulated outgoing energies, the cosine distribution of the
+    # nearer one applies, as OpenMC samples correlated data (for a uniform
+    # outgoing energy PDF, nearest in the CDF is nearest in energy). This
+    # also covers the top tabulated outgoing energy, whose (non-existent)
+    # upper neighbor used to be read past the end of the grid
     eout = _tabular([0., 1., 2.], [0.5, 0.5, 0.5])
     mu = np.array([-1., 1.])
     slopes = [0., 0.3, 0.9]
     adists = [_tabular(mu, 0.5 * (1. + b * mu)) for b in slopes]
-    dist = Correlated(adists, eout)
-    for m in (-0.5, 0., 0.7):
-        assert dist(m, 2.) == pytest.approx(0.5 * 0.5 * (1. + 0.9 * m))
-        assert dist(m, 0.9) == pytest.approx(0.5 * 0.5 * (1. + 0.3 * m))
+    dist = openmc.data.CorrelatedAngleEnergy(
+        np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout],
+        [adists, adists])
+    edges = np.array([0., 0.5, 1., 1.5, 2.])
+    result = evaluate(dist, 2., edges, 1., order=1, center_of_mass=False)
+    ref = np.array([[0.25, 0.25 * b / 3.] for b in (0., 0.3, 0.3, 0.9)])
+    assert np.allclose(result, ref, rtol=0., atol=1e-15)
 
 
 def test_chi_hdf5_round_trip():
@@ -541,33 +524,22 @@ def test_chi_hdf5_round_trip():
         assert np.array_equal(result[ei, :, :], dense[ei])
 
 
-def test_unit_base_merges_round_off_points():
-    # Mapping grids to [0, 1] can give a shared endpoint as two values an
-    # ulp apart; kept, they map back to the same outgoing energy and leave a
-    # zero-width interval
-    from ndpp.interpolators import _merge_close
-    ub_x = np.array([0., 0.5, np.nextafter(1., 0.), 1.])
-    assert np.array_equal(_merge_close(ub_x), [0., 0.5, 1.])
-
-
 def test_kalbach_zero_width_interval():
     # A Kalbach-Mann table whose last interval has zero width (a duplicated
-    # last point) must evaluate and integrate to finite values everywhere,
-    # including at the top outgoing energy
-    from ndpp.kalbach import KM
+    # last point) must integrate to finite values; the outgoing energy PDF is
+    # uniform on [0, 2], so in a heavy target's center-of-mass frame each
+    # group's probability is its overlap with [0, 2] divided by 2
     x = np.array([0., 1., 2., 2.])
     slope = openmc.data.Tabulated1D(x, [0.5, 0.6, 0.7, 0.7])
     precompound = openmc.data.Tabulated1D(x, [0.1, 0.2, 0.3, 0.3])
     edist = _tabular(x, [0.5, 0.5, 0.5, 0.5])
-    km = KM(slope, precompound, edist)
-    for Eout in (0., 0.5, 1.5, np.nextafter(2., 0.), 2.):
-        for mu in (-1., 0., 1.):
-            assert np.isfinite(km(mu, Eout))
-    # At the top point, a = 0.7 and r = 0.3
-    a, r = 0.7, 0.3
-    expected = 0.5 * 0.5 * a / np.sinh(a) * (np.cosh(a * 0.4) +
-                                             r * np.sinh(a * 0.4))
-    assert km(0.4, 2.) == pytest.approx(expected)
+    dist = openmc.data.KalbachMann(
+        np.array([2]), np.array([2]), np.array([1., 3.]), [edist, edist],
+        [precompound, precompound], [slope, slope])
+    edges = np.array([0., 0.5, 2.5])
+    result = evaluate(dist, 2., edges, 1e9, order=2)
+    assert np.all(np.isfinite(result))
+    assert np.allclose(result[:, 0], [0.25, 0.75], rtol=0., atol=1e-8)
 
 
 def test_correlated_finely_tabulated_outgoing_energy():
@@ -575,17 +547,16 @@ def test_correlated_finely_tabulated_outgoing_energy():
     # S(a,b) tables), each point's angular distribution applies to its half
     # of the neighboring intervals; a fixed-point rule over the group aliases
     # badly here, while the piecewise integration is exact
-    from ndpp.correlated import Correlated
     n = 601
     x = np.linspace(0., 1., n)
     eout = _tabular(x, np.ones(n))
     mu_points = np.where(np.arange(n) % 2 == 0, 0.5, -0.5)
     adists = [openmc.stats.Discrete([m], [1.]) for m in mu_points]
-    dist = Correlated(adists, eout)
-    from ndpp.ndpp import initialize_quadrature
-    mus_grid, wgts = initialize_quadrature(1)
-    result = dist.integrate_lab_legendre(np.array([0., 0.37, 1.]), 1,
-                                         mus_grid, wgts)
+    dist = openmc.data.CorrelatedAngleEnergy(
+        np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout],
+        [adists, adists])
+    result = evaluate(dist, 2., [0., 0.37, 1.], 1., order=1,
+                      center_of_mass=False)
 
     # Reference: point j owns [x_j - h/2, x_j + h/2] within [0, 1]
     h = x[1] - x[0]
@@ -596,3 +567,170 @@ def test_correlated_finely_tabulated_outgoing_energy():
         width = np.clip(np.minimum(hi, b) - np.maximum(lo, a), 0., None)
         ref[g] = [width.sum(), (width * mu_points).sum()]
     assert np.allclose(result, ref, rtol=0., atol=1e-13)
+
+
+def _cm_reference(Ein, awr, energy_pdf, Emax, angle_pdf, edges, order,
+                  breaks=()):
+    """Group Legendre moments of a center-of-mass distribution with outgoing
+    energy PDF energy_pdf(E') on [0, Emax] and cosine PDF angle_pdf(w, E'),
+    by direct integration over E' and the center-of-mass cosine w.
+
+    With Ec = Ein / (A + 1)^2 the lab energy is E = E' + Ec + 2 sqrt(Ec E') w,
+    linear in w, so each group's range of w is found exactly; the lab cosine
+    is (sqrt(E') w + sqrt(Ec)) / sqrt(E). Normalized so the P0 moments sum
+    to one."""
+    Ec = Ein / (awr + 1.)**2
+    w_gl, wt_gl = np.polynomial.legendre.leggauss(48)
+
+    def inner(Ep, g):
+        # Moments of group g at outgoing CM energy Ep
+        if Ep <= 0.:
+            return np.zeros(order + 1)
+        c = 2. * np.sqrt(Ec * Ep)
+        lo = max(-1., (edges[g] - Ep - Ec) / c)
+        hi = min(1., (edges[g + 1] - Ep - Ec) / c)
+        if hi <= lo:
+            return np.zeros(order + 1)
+        w = 0.5 * (hi - lo) * w_gl + 0.5 * (hi + lo)
+        E = Ep + Ec + c * w
+        mu = (np.sqrt(Ep) * w + np.sqrt(Ec)) / np.sqrt(E)
+        f = 0.5 * (hi - lo) * wt_gl * angle_pdf(w, Ep)
+        return np.array([np.sum(f * eval_legendre(l, mu))
+                         for l in range(order + 1)]) * energy_pdf(Ep)
+
+    # E' where a group boundary is reached at w = +-1
+    points = list(breaks)
+    for edge in edges:
+        for s in (np.sqrt(edge) - np.sqrt(Ec), np.sqrt(edge) + np.sqrt(Ec)):
+            if s > 0. and s * s < Emax:
+                points.append(s * s)
+    points = sorted(p for p in set(points) if 0. < p < Emax)
+    result = np.zeros((len(edges) - 1, order + 1))
+    for g in range(len(edges) - 1):
+        for l in range(order + 1):
+            result[g, l] = integrate.quad(
+                lambda Ep: inner(Ep, g)[l], 0., Emax, points=points or None,
+                epsabs=0., epsrel=1e-11, limit=500)[0]
+    return result / result[:, 0].sum()
+
+
+def test_kalbach_mann():
+    # Kalbach-Mann scattering in the center-of-mass frame: cosine PDF
+    # a / (2 sinh a) (cosh(a w) + r sinh(a w)) with a slope a and precompound
+    # fraction r that vary with the outgoing energy
+    awr, Ein = 55.45, 1.4e7
+    ex = np.array([0., 2e6, 6e6, 1e7])
+    ep = np.array([0., 3e-7, 1e-7, 0.])
+    ep /= np.sum(0.5 * (ep[1:] + ep[:-1]) * np.diff(ex))
+    slope = openmc.data.Tabulated1D(ex, [0.2, 0.8, 1.5, 2.5])
+    precompound = openmc.data.Tabulated1D(ex, [0.0, 0.3, 0.6, 0.9])
+    edist = _tabular(ex, ep)
+    dist = openmc.data.KalbachMann(
+        np.array([2]), np.array([2]), np.array([1e6, 2e7]), [edist, edist],
+        [precompound, precompound], [slope, slope])
+    edges = np.array([0., 1e3, 1e5, 1e6, 3e6, 2e7])
+    order = 3
+    result = evaluate(dist, Ein, edges, awr, order=order)
+
+    def angle_pdf(w, Ep):
+        a, r = slope(Ep), precompound(Ep)
+        return a / (2. * np.sinh(a)) * (np.cosh(a * w) + r * np.sinh(a * w))
+
+    ref = _cm_reference(Ein, awr, lambda Ep: np.interp(Ep, ex, ep), ex[-1],
+                        angle_pdf, edges, order, breaks=ex[1:-1])
+    assert np.allclose(_normalize(result), ref, rtol=0., atol=1e-6)
+
+
+@pytest.mark.parametrize('n_particles', [3, 4, 5])
+def test_nbody(n_particles):
+    # N-body phase space: isotropic in the center-of-mass frame, with
+    # outgoing energy PDF proportional to sqrt(E') (Emax - E')^(3n/2 - 4),
+    # Emax = (Ap - 1) / Ap (A / (A + 1) Ein + Q) (ENDF-6 File 6, law 6)
+    awr, Ein, q_value, total_mass = 8.93, 1.4e7, -2.2e6, 3.0
+    dist = openmc.data.NBodyPhaseSpace(total_mass, n_particles, awr, q_value)
+    edges = np.array([0., 1e5, 1e6, 3e6, 6e6, 2e7])
+    order = 2
+    result = evaluate(dist, Ein, edges, awr, order=order, q_value=q_value)
+    Emax = (total_mass - 1.) / total_mass * (awr / (awr + 1.) * Ein +
+                                             q_value)
+    exponent = 1.5 * n_particles - 4.
+    ref = _cm_reference(
+        Ein, awr, lambda Ep: np.sqrt(Ep) * (Emax - Ep)**exponent, Emax,
+        lambda w, Ep: np.full_like(w, 0.5), edges, order)
+    # The center-of-mass integration uses a fixed Simpson rule in the lab
+    # outgoing energy of each group, which converges slowly at the square
+    # root behavior of the 3-body PDF at Emax (about 2e-6 here)
+    atol = 5e-6 if n_particles == 3 else 1e-6
+    assert np.allclose(_normalize(result), ref, rtol=0., atol=atol)
+
+
+def _constant(value):
+    return openmc.data.Tabulated1D([1e-5, 2e7], [value, value])
+
+
+GENERAL_EVAPORATION_G = openmc.data.Tabulated1D(
+    [0., 0.5, 1.5, 3., 6.], [0., 0.6, 0.4, 0.1, 0.])
+
+
+@pytest.mark.parametrize('edist, pdf', [
+    (openmc.data.MaxwellEnergy(_constant(1.3e6), 1e6),
+     lambda E: np.sqrt(E) * np.exp(-E / 1.3e6)),
+    (openmc.data.Evaporation(_constant(1.0e6), 1e5),
+     lambda E: E * np.exp(-E / 1.0e6)),
+    (openmc.data.WattEnergy(_constant(0.988e6), _constant(2.249e-6), 0.),
+     lambda E: np.exp(-E / 0.988e6) * np.sinh(np.sqrt(2.249e-6 * E))),
+    # g tabulated in E' / theta, with theta = 5e5: g reaches past
+    # Ein - U = 2e6 and is cut there
+    (openmc.data.GeneralEvaporation(_constant(5e5), GENERAL_EVAPORATION_G,
+                                    0.),
+     lambda E: np.interp(E / 5e5, GENERAL_EVAPORATION_G.x,
+                         GENERAL_EVAPORATION_G.y)),
+    # ...and with theta = 2e5, g ends below Ein - U
+    (openmc.data.GeneralEvaporation(_constant(2e5), GENERAL_EVAPORATION_G,
+                                    0.),
+     lambda E: np.interp(E / 2e5, GENERAL_EVAPORATION_G.x,
+                         GENERAL_EVAPORATION_G.y, right=0.)),
+], ids=['maxwell', 'evaporation', 'watt', 'general-evaporation-cut',
+        'general-evaporation'])
+def test_analytic_spectra(edist, pdf):
+    # Isotropic laboratory-frame spectra (ENDF-6 File 5) on 0 <= E' <= Ein - U:
+    # each group's P0 moment is its share of the spectrum, and P1 is zero
+    Ein = 2e6
+    dist = openmc.data.UncorrelatedAngleEnergy(None, edist)
+    edges = np.array([0., 1e4, 2e5, 5e5, 8e5, 1.5e6, 2e7])
+    result = evaluate(dist, Ein, edges, 1., order=1, center_of_mass=False)
+    hi = Ein - edist.u
+    ref = np.array([integrate.quad(pdf, min(lo, hi), min(up, hi),
+                                   epsabs=0., epsrel=1e-12, limit=200)[0]
+                    for lo, up in zip(edges[:-1], edges[1:])])
+    ref /= ref.sum()
+    # Analytic spectra are tabulated to a relative tolerance of 1e-5
+    assert np.allclose(result[:, 0] / result[:, 0].sum(), ref, rtol=0.,
+                       atol=2e-5)
+    assert np.allclose(result[:, 1], 0., atol=1e-15)
+
+
+@pytest.mark.parametrize('angle', [
+    openmc.stats.Legendre([1., 0.4, 0.15, -0.05]),
+    openmc.stats.Mixture([0.3, 0.7], [openmc.stats.Legendre([1., 0.5]),
+                                      openmc.stats.Uniform(-1., 1.)]),
+], ids=['legendre', 'mixture'])
+def test_legendre_angle_tables(angle):
+    # Cosine distributions given as Legendre expansions (or mixtures) are
+    # tabulated on a fine cosine grid; in the laboratory frame with a uniform
+    # outgoing energy PDF on [0, 2], each group's moments are its
+    # probability times the expansion coefficients
+    if isinstance(angle, openmc.stats.Legendre):
+        coef = np.array(angle.coefficients)
+    else:
+        coef = np.array([1., 0.3 * 0.5, 0., 0.])
+    adist = openmc.data.AngleDistribution(np.array([1., 3.]), [angle, angle])
+    eout = _tabular([0., 2.], [0.5, 0.5])
+    energy = openmc.data.ContinuousTabular(
+        np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout])
+    dist = openmc.data.UncorrelatedAngleEnergy(adist, energy)
+    result = evaluate(dist, 2., [0., 0.5, 1.5, 3.], 1., order=3,
+                      center_of_mass=False)
+    prob = np.array([0.25, 0.5, 0.25])
+    # The linear tabulation of the PDF is accurate to about 1e-5
+    assert np.allclose(result, np.outer(prob, coef[:4]), rtol=0., atol=2e-5)

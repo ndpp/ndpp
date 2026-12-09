@@ -172,7 +172,7 @@ NDPP_HD inline double tabulated1d_scalar(const Tabulated1D& f, double x)
 }
 
 // Density of a tabular distribution with the conventions of
-// ndpp.distributions._tabular_pdf (zero outside the data; the last
+// ndpp.distributions.pdf (zero outside the data; the last
 // interval's law at the top point; a zero-width interval gives its lower
 // value; non-finite results of the logarithmic laws become zero)
 NDPP_HD inline double tabular_pdf(const Tabular& t, double x)
@@ -209,8 +209,8 @@ NDPP_HD inline double tabular_pdf(const Tabular& t, double x)
   return y;
 }
 
-// Integral of a tabular density over [lo, hi], as
-// ndpp.distributions.integrate: histogram and linear-linear laws exactly,
+// Integral of a tabular density over [lo, hi]: histogram and linear-linear
+// laws exactly,
 // logarithmic laws with 8-point Gauss-Legendre quadrature per interval
 NDPP_HD inline double tabular_integral(const Tabular& t, double lo, double hi)
 {
@@ -245,5 +245,33 @@ NDPP_HD inline double tabular_integral(const Tabular& t, double lo, double hi)
   }
   return total;
 }
+
+//==============================================================================
+// Functions of incoming energy
+//==============================================================================
+
+// A function of incoming energy: an openmc.data.Tabulated1D or an
+// openmc.data.Polynomial (a numpy Polynomial, evaluated as numpy does:
+// the argument mapped by off + scl * x, then Horner's rule)
+struct Function1D {
+  enum Kind : int { TABULATED = 0, POLYNOMIAL = 1 };
+  int kind;
+  Tabulated1D tabulated;
+  const double* coef; // polynomial coefficients, lowest order first
+  std::size_t n_coef;
+  double off;
+  double scl;
+
+  NDPP_HD double operator()(double x) const
+  {
+    if (kind == TABULATED)
+      return tabulated1d_scalar(tabulated, x);
+    x = off + scl * x;
+    double c0 = coef[n_coef - 1] + x * 0.;
+    for (std::size_t i = 2; i <= n_coef; ++i)
+      c0 = coef[n_coef - i] + c0 * x;
+    return c0;
+  }
+};
 
 } // namespace ndpp

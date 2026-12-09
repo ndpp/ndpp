@@ -17,7 +17,7 @@ from openmc.data import K_BOLTZMANN, IncidentNeutron, ThermalScattering, \
 from openmc.mgxs import EnergyGroups
 import openmc.checkvalue as cv
 from . import NDPP_VERSION, NDPP_FILETYPE
-from .ndpp import Ndpp, _SCATTER_REPRESENTATION, _FREEGAS_METHODS
+from .ndpp import Ndpp, _SCATTER_REPRESENTATION
 
 
 class NdppLibrary(object):
@@ -54,12 +54,6 @@ class NdppLibrary(object):
         Multiplier of temperature (kT) in which the free-gas kernel is applied;
         defaults to 400 unless the `library` is for H-1, then a large value is
         used so all energies are treated with this method.
-    freegas_method : {'cxs' or 'doppler'}, optional
-        The method to be used for the cross section of the target. If `cxs` is
-        provided, the constant cross-section free-gas kernel will be used. If
-        `doppler` is provided, then the cross section variation is included in
-        the free-gas kernel. The `doppler` method can only be used if `0K`
-        elastic scattering data is present in the `library`. Defaults to `cxs`.
     minimum_relative_threshold : float, optional
         The minimum threshold for which outgoing data will be included in the
         output files. Defaults to 1.E-6.
@@ -91,12 +85,6 @@ class NdppLibrary(object):
         constructed by this class.
     freegas_cutoff : float
         Multiplier of temperature (kT) in which the free-gas kernel is applied
-    freegas_method : {'cxs' or 'doppler'}
-        The method to be used for the cross section of the target. If `cxs` is
-        provided, the constant cross-section free-gas kernel will be used. If
-        `doppler` is provided, then the cross section variation is included in
-        the free-gas kernel. The `doppler` method can only be used if `0K`
-        elastic scattering data is present in the `library`.
     minimum_relative_threshold : float
         The minimum threshold for which outgoing data will be included in the
         output files.
@@ -107,7 +95,7 @@ class NdppLibrary(object):
 
     def __init__(self, names, cross_sections_xml, group_structure,
                  scatter_format, order, kTs=None, num_threads=None,
-                 tolerance=0.001, freegas_cutoff=None, freegas_method='cxs',
+                 tolerance=0.001, freegas_cutoff=None,
                  minimum_relative_threshold=1.e-6):
         self.cross_sections_xml = cross_sections_xml
         library = DataLibrary.from_xml(cross_sections_xml)
@@ -137,7 +125,6 @@ class NdppLibrary(object):
         self.num_threads = num_threads
         self.tolerance = tolerance
         self.freegas_cutoff = freegas_cutoff
-        self.freegas_method = freegas_method
         self.minimum_relative_threshold = minimum_relative_threshold
 
         self.ndpps = []
@@ -148,7 +135,6 @@ class NdppLibrary(object):
                 self.scatter_format, self.order, kTs=self.kTs,
                 num_threads=self.num_threads, tolerance=self.tolerance,
                 freegas_cutoff=self.freegas_cutoff,
-                freegas_method=self.freegas_method,
                 minimum_relative_threshold=self.minimum_relative_threshold))
 
     @property
@@ -198,10 +184,6 @@ class NdppLibrary(object):
     @property
     def freegas_cutoff(self):
         return self._freegas_cutoff
-
-    @property
-    def freegas_method(self):
-        return self._freegas_method
 
     @property
     def minimum_relative_threshold(self):
@@ -307,12 +289,6 @@ class NdppLibrary(object):
             cv.check_greater_than('freegas_cutoff', freegas_cutoff, 0.,
                                   equality=True)
         self._freegas_cutoff = freegas_cutoff
-
-    @freegas_method.setter
-    def freegas_method(self, freegas_method):
-        cv.check_value('freegas_method', freegas_method,
-                       _FREEGAS_METHODS)
-        self._freegas_method = freegas_method
 
     @minimum_relative_threshold.setter
     def minimum_relative_threshold(self, minimum_relative_threshold):
@@ -448,13 +424,11 @@ class NdppLibrary(object):
         minimum_relative_threshold = f.attrs['minimum_relative_threshold']
         order = f.attrs['order']
         freegas_cutoff = _read_freegas_cutoff(f)
-        freegas_method = f.attrs['freegas_method'].decode()
 
         # Initialize the object
         data = cls(names, cross_sections_xml, group_structure, scatter_format,
                    order, kTs=kTs, num_threads=num_threads,
                    tolerance=tolerance, freegas_cutoff=freegas_cutoff,
-                   freegas_method=freegas_method,
                    minimum_relative_threshold=minimum_relative_threshold)
 
         for ndpp in data.ndpps:
@@ -565,10 +539,6 @@ def _open_for_writing(this, path, mode):
         if _read_freegas_cutoff(f) != this.freegas_cutoff:
             fail = True
 
-        freegas_method = f.attrs['freegas_method'].decode()
-        if freegas_method != this.freegas_method:
-            fail = True
-
         if fail:
             raise ValueError("Cannot append to {} since it was written "
                              "with different parameters".format(path))
@@ -589,6 +559,5 @@ def _open_for_writing(this, path, mode):
             f.attrs['freegas_cutoff'] = -1
         else:
             f.attrs['freegas_cutoff'] = this.freegas_cutoff
-        f.attrs['freegas_method'] = np.bytes_(this.freegas_method)
 
     return f

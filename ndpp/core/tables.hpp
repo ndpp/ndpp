@@ -1,6 +1,6 @@
 // Energy-dependent secondary distributions: the tables of a distribution at
 // every tabulated incoming energy, and their interpolation to an arbitrary
-// incoming energy (the C++ counterpart of ndpp/interpolators.py).
+// incoming energy.
 //
 // The tables of all incoming energies are stored end to end in flat arrays,
 // with offsets marking where each table starts, so that a distribution is a
@@ -78,7 +78,7 @@ NDPP_HD inline std::size_t max_pair_size(
 // Index i of the tables to interpolate between, energy[i] and energy[i + 1],
 // for incoming energy Ein: the first or last interval outside the data, and
 // otherwise searchsorted(energy, Ein) - 1 (so an Ein equal to an interior
-// tabulated energy uses the interval below it), as in ndpp/interpolators.py
+// tabulated energy uses the interval below it)
 NDPP_HD inline std::size_t energy_interval(
   const double* energy, std::size_t n, double Ein)
 {
@@ -141,7 +141,7 @@ struct KalbachMannTable {
     const std::size_t i = energy_interval(energy, n_energy, Ein);
     const double f = interpolation_factor(Ein, energy[i], energy[i + 1]);
     // The tabulated functions are interpolated without the guard against a
-    // zero-width incoming energy interval, as in Python
+    // zero-width incoming energy interval
     const double f1 = (Ein - energy[i]) / (energy[i + 1] - energy[i]);
 
     const Tabular e_lo = edist[i];
@@ -301,22 +301,32 @@ struct CorrelatedTable {
 // Maximum number of points of a linearized analytic energy distribution
 inline constexpr std::size_t ANALYTIC_MAX_POINTS = 32768;
 
-// Relative tolerance of the linearization (interpolators._LIN_TOL)
+// Relative tolerance of the linearization
 inline constexpr double ANALYTIC_TOLERANCE = 1e-5;
 
-// Lower end of the linearization of a distribution starting at zero
-// (distributions._LOW_ENERGY) [eV]
+// Lower end of the linearization of a distribution starting at zero [eV]
 inline constexpr double ANALYTIC_LOW_ENERGY = 1e-5;
 
 // An analytic outgoing energy distribution (openmc.data.MaxwellEnergy,
-// Evaporation or WattEnergy), linearized at each incoming energy as
-// ndpp.distributions.tabulate_energy_distribution does
+// Evaporation, WattEnergy or GeneralEvaporation) whose parameters are
+// functions of the incoming energy, on the outgoing energy domain
+// [0, Ein - u]. The first three are linearized at each incoming energy to a
+// relative tolerance of ANALYTIC_TOLERANCE; a general evaporation spectrum,
+// g(E'/theta(E)) / theta(E), is already piecewise in E' and is tabulated at
+// the points of g directly.
 struct AnalyticEnergy {
-  enum Law : int { NONE = 0, MAXWELL = 1, EVAPORATION = 2, WATT = 3 };
+  enum Law : int {
+    NONE = 0,
+    MAXWELL = 1,
+    EVAPORATION = 2,
+    WATT = 3,
+    GENERAL_EVAPORATION = 4
+  };
   int law;
-  Tabulated1D theta; // theta (Maxwell, evaporation) or a (Watt) [eV]
-  Tabulated1D b;     // b (Watt) [1/eV]
-  double u;          // restriction energy [eV]
+  Function1D theta; // theta (Maxwell, evaporation) or a (Watt) [eV]
+  Function1D b;     // b (Watt) [1/eV]
+  Tabulated1D g;    // g(x), x = E'/theta (general evaporation)
+  double u;         // restriction energy [eV]
 
   // Doubles of workspace of linearize(): output and stack
   NDPP_HD static std::size_t workspace_size()
@@ -324,8 +334,9 @@ struct AnalyticEnergy {
     return 4 * ANALYTIC_MAX_POINTS;
   }
 
-  // Density at Eout for incoming energy Ein, as
-  // ndpp.distributions.energy_pdf
+  // Density at Eout for incoming energy Ein, normalized over the outgoing
+  // energy domain (the general evaporation density is g(Eout / theta) /
+  // theta, normalized when g is)
   NDPP_HD double pdf(double Eout, double Ein) const
   {
     const double hi = dmax(Ein - u, 0.);
@@ -333,20 +344,23 @@ struct AnalyticEnergy {
       return 0.;
     const double sqrt_pi = std::sqrt(PI);
     if (law == MAXWELL) {
-      const double th = tabulated1d_scalar(theta, Ein);
+      const double th = theta(Ein);
       const double x = (Ein - u) / th;
       const double norm =
         std::pow(th, 1.5) *
         (0.5 * sqrt_pi * std::erf(std::sqrt(x)) - std::sqrt(x) * std::exp(-x));
       return std::sqrt(Eout) / norm * std::exp(-Eout / th);
     } else if (law == EVAPORATION) {
-      const double th = tabulated1d_scalar(theta, Ein);
+      const double th = theta(Ein);
       const double x = (Ein - u) / th;
       const double norm = th * th * (1. - std::exp(-x) * (1. + x));
       return Eout / norm * std::exp(-Eout / th);
+    } else if (law == GENERAL_EVAPORATION) {
+      const double th = theta(Ein);
+      return tabulated1d_scalar(g, Eout / th) / th;
     }
-    const double a = tabulated1d_scalar(theta, Ein);
-    const double bb = tabulated1d_scalar(b, Ein);
+    const double a = theta(Ein);
+    const double bb = b(Ein);
     const double x = (Ein - u) / a;
     const double root_x = std::sqrt(x);
     const double ab_4 = 0.25 * a * bb;
@@ -358,14 +372,55 @@ struct AnalyticEnergy {
     return std::exp(-Eout / a) / norm * std::sinh(std::sqrt(bb * Eout));
   }
 
+  // The general evaporation density at Ein as a tabular distribution with
+  // g's interpolation law: g's points scaled by theta(Ein), cut at the top
+  // of the outgoing energy domain and normalized to one over it. Its arrays
+  // are the first 2 * ANALYTIC_MAX_POINTS doubles of work; it has no points
+  // if g has more than ANALYTIC_MAX_POINTS - 1 or the domain is empty.
+  NDPP_HD Tabular tabulate_general(double Ein, double* work) const
+  {
+    double* x_out = work;
+    double* y_out = x_out + ANALYTIC_MAX_POINTS;
+    Tabular t {x_out, y_out, 0, static_cast<int>(g.interpolation[0])};
+    const double hi = dmax(Ein - u, 0.);
+    const double th = theta(Ein);
+    if (!(hi > 0.) || !(th > 0.) || g.n + 1 > ANALYTIC_MAX_POINTS)
+      return t;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < g.n && g.x[i] * th < hi; ++i) {
+      x_out[n] = g.x[i] * th;
+      y_out[n] = g.y[i] / th;
+      ++n;
+    }
+    // Cut g at the top of the domain, if it reaches past it
+    if (n > 0 && x_out[n - 1] < hi && hi < g.x[g.n - 1] * th) {
+      x_out[n] = hi;
+      y_out[n] = tabulated1d_scalar(g, hi / th) / th;
+      ++n;
+    }
+    if (n < 2)
+      return t;
+    t.n = n;
+    const double total = tabular_integral(t, x_out[0], x_out[n - 1]);
+    if (!(total > 0.)) {
+      t.n = 0;
+      return t;
+    }
+    for (std::size_t i = 0; i < n; ++i)
+      y_out[i] /= total;
+    return t;
+  }
+
   // Linearize the density at Ein into a linear-linear tabular distribution
   // whose arrays are the first 2 * ANALYTIC_MAX_POINTS doubles of work, as
   // openmc.data.linearize from the ends of the outgoing energy domain.
   // Returns a distribution with no points if the linearization needs more
   // than ANALYTIC_MAX_POINTS points or meets a zero density at a midpoint
-  // (where the Python code divides by zero).
+  // (where the relative error is undefined).
   NDPP_HD Tabular linearize(double Ein, double* work) const
   {
+    if (law == GENERAL_EVAPORATION)
+      return tabulate_general(Ein, work);
     double* x_out = work;
     double* y_out = x_out + ANALYTIC_MAX_POINTS;
     double* x_stack = y_out + ANALYTIC_MAX_POINTS;
@@ -390,7 +445,6 @@ struct AnalyticEnergy {
     y_stack[0] = pdf(hi, Ein);
     x_stack[1] = lo;
     y_stack[1] = pdf(lo, Ein);
-    // Python evaluates the lower end first; the order does not matter here
     while (true) {
       const double x_high = x_stack[n_stack - 2], x_low = x_stack[n_stack - 1];
       const double y_high = y_stack[n_stack - 2], y_low = y_stack[n_stack - 1];
@@ -500,7 +554,7 @@ struct UncorrelatedTable {
         a_scratch);
       d.adist = {ax, ap, n, lo.interpolation};
     } else {
-      // Isotropic, as ndpp.distributions.as_angular_tabular(None)
+      // Isotropic: a two-point histogram on [-1, 1]
       ax[0] = -1.;
       ax[1] = 1.;
       ap[0] = 0.5;
@@ -533,7 +587,7 @@ struct TwoBodyTARTable {
     return 3 * (n_energy > 0 ? max_pair_size(adist.offset, n_energy) : 2);
   }
 
-  // The distribution at incoming energy Ein (integrate_twobody_cm_TAR). Its
+  // The distribution at incoming energy Ein. Its
   // arrays point into work, which needs workspace_size() doubles and must
   // outlive the returned view.
   NDPP_HD TwoBodyTAR at(double Ein, double* work) const
