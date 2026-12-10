@@ -197,8 +197,9 @@ for one library, as described in :ref:`usersguide_library_tables`.
   *Default*: ``1e-3``
 
 ``minimum_relative_threshold``
-  Group-to-group values below this fraction of the largest value at an
-  incoming energy are not stored. Must be from 0 to 1.
+  At each incoming energy, the outgoing groups whose total (the P0 moment, or
+  the sum over cosine bins) is below this fraction of the total over all
+  groups are not stored. Must be from 0 to 1.
 
   *Default*: ``1e-6``
 

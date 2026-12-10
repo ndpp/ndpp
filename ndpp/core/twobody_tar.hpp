@@ -19,23 +19,18 @@ struct TwoBodyTAR {
   double awr;
   double R;
 
-  // Lab cosine of a center-of-mass cosine
+  // Lab cosine of a center-of-mass cosine. The formula holds for every R:
+  // for R < 1 (just above the threshold of a discrete level) the neutron
+  // only goes forward, and the lab cosine falls from 1 at w = -1 to its
+  // minimum sqrt(1 - R^2) at w = -R before rising back to 1 at w = 1.
   NDPP_HD double to_lab(double w) const
   {
-    if (R < 1.) {
-      if (w < -R) {
-        // Avoid non-physical results for w in [-1, -R) by assuming a linear
-        // shape of mu(w) there
-        double u = std::sqrt(1. - R * R);
-        const double f = (w + 1.) / (-R - 1.);
-        return f * (u + 1.) - 1.;
-      }
-    } else if (R == 1.) {
-      // There is a division by zero at w = -1
-      if (w == -1.)
-        return -1.;
-    }
-    return (1. + R * w) / std::sqrt(1. + R * R + 2. * R * w);
+    const double d = 1. + R * R + 2. * R * w;
+    // With R = 1 and w = -1 the neutron stops: d = 0, and the lab cosine
+    // sqrt((1 + w) / 2) tends to 0
+    if (d <= 0.)
+      return 0.;
+    return dmax(-1., dmin(1., (1. + R * w) / std::sqrt(d)));
   }
 
   NDPP_HD double adist_eval(double w) const { return tabular_eval(adist, w); }

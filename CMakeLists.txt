@@ -77,7 +77,8 @@ if(NDPP_BUILD_TESTS)
   add_executable(ndpp_tests
     tests/cpp/test_interp.cpp
     tests/cpp/test_optimize.cpp
-    tests/cpp/test_special.cpp)
+    tests/cpp/test_special.cpp
+    tests/cpp/test_twobody.cpp)
   target_link_libraries(ndpp_tests PRIVATE ndpp_core Catch2::Catch2WithMain)
   target_include_directories(ndpp_tests PRIVATE tests/cpp)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
