@@ -18,6 +18,8 @@ import openmc.stats
 
 from kernels import evaluate, linear_angle, normalize as _normalize, \
     tabular
+from references import center_of_mass as _cm_reference, \
+    freegas as _freegas_reference
 
 ORDER = 5
 
@@ -169,43 +171,6 @@ def test_correlated_lab():
 AWR_H1 = 0.999167
 AWR_O16 = 15.857510
 KT = 0.0253
-
-
-def _freegas_reference(Ein, awr, kT, edges, order):
-    """Brute-force double integral of the constant cross section,
-    isotropic center-of-mass free-gas kernel,
-
-    M[g, l] = int_g dE' int dmu P_l(mu) sqrt(E'/E) S(alpha, beta),
-
-    directly in the lab cosine (not the s = sqrt(alpha) form used by
-    ndpp.freegas_sab), normalized so the P0 moments sum to one."""
-    def kernel(mu, Eout, l):
-        alpha = max((Ein + Eout - 2. * mu * np.sqrt(Ein * Eout)) /
-                    (awr * kT), 1e-300)
-        beta = (Eout - Ein) / kT
-        return (np.sqrt(Eout / Ein) *
-                np.exp(-(alpha + beta)**2 / (4. * alpha)) /
-                np.sqrt(4. * np.pi * alpha) * eval_legendre(l, mu))
-
-    def inner(Eout, l):
-        # The kernel is sharply peaked near mu = 1 when Eout ~ Ein
-        return integrate.quad(kernel, -1., 1., args=(Eout, l), epsabs=0.,
-                              epsrel=1e-11, limit=400,
-                              points=[0.9, 0.99, 0.999])[0]
-
-    Emax = min((np.sqrt(Ein) + 40. * np.sqrt(kT * (awr + 1.) / awr) + 1.)**2,
-               edges[-1])
-    result = np.zeros((len(edges) - 1, order + 1))
-    for g in range(len(edges) - 1):
-        lo, hi = edges[g], min(edges[g + 1], Emax)
-        if lo >= hi:
-            continue
-        points = [p for p in (Ein, 0.5 * Ein, 2. * Ein) if lo < p < hi]
-        for l in range(order + 1):
-            result[g, l] = integrate.quad(inner, lo, hi, args=(l,),
-                                          epsabs=0., epsrel=1e-10, limit=400,
-                                          points=points or None)[0]
-    return result / result[:, 0].sum()
 
 
 @pytest.mark.parametrize('awr, Ein, edges, order', [
@@ -567,95 +532,6 @@ def test_correlated_finely_tabulated_outgoing_energy():
         width = np.clip(np.minimum(hi, b) - np.maximum(lo, a), 0., None)
         ref[g] = [width.sum(), (width * mu_points).sum()]
     assert np.allclose(result, ref, rtol=0., atol=1e-13)
-
-
-def _cm_reference(Ein, awr, energy_pdf, Emax, angle_pdf, edges, order=None,
-                  mus=None, breaks=(), angle_breaks=()):
-    """Group Legendre moments (order) or lab cosine bins (mus) of a
-    center-of-mass distribution with outgoing energy PDF energy_pdf(E') on
-    [0, Emax] and cosine PDF angle_pdf(w, E'), by direct integration over E'
-    and the center-of-mass cosine w.
-
-    With a = sqrt(Ein) / (A + 1) and t = sqrt(E'), the lab energy is
-    E = t^2 + a^2 + 2 a t w, linear in w, so each group's range of w is found
-    exactly; the lab cosine is (t w + a) / sqrt(E). The outer integral is
-    adaptive (scipy.integrate.quad_vec) in theta, E' = Emax sin^2(theta),
-    on panels between the breakpoints of the distribution (breaks) and the
-    E' where a group boundary is reached at w = -1 or +1. The inner integral
-    uses a 64-point Gauss-Legendre rule on pieces of w split at the kinks of
-    the cosine PDF (angle_breaks) and, for cosine bins, at the w where the
-    lab cosine crosses a bin boundary, found numerically by bracketing on a
-    grid. Normalized so the P0 moments (or all bins) sum to one."""
-    a = np.sqrt(Ein) / (awr + 1.)
-    x_gl, wt_gl = np.polynomial.legendre.leggauss(64)
-    n_groups = len(edges) - 1
-    n_values = order + 1 if mus is None else len(mus) - 1
-    w_grid = np.linspace(-1., 1., 4001)
-
-    def inner(theta):
-        t = np.sqrt(Emax) * np.sin(theta)
-        Ep = t * t
-        result = np.zeros((n_groups, n_values))
-        if Ep <= 0.:
-            return result
-
-        def mu(w):
-            return (t * w + a) / np.sqrt(Ep + a * a + 2. * a * t * w)
-
-        cuts = list(angle_breaks)
-        if mus is not None:
-            # The lab cosine is monotonic on either side of its minimum at
-            # w = -t / a (for t < a), so bracketing on a grid that includes
-            # it finds both crossings of a bin boundary however close
-            grid = np.union1d(w_grid, [-t / a]) if t < a else w_grid
-            mu_grid = mu(grid)
-            for m in mus[1:-1]:
-                d = mu_grid - m
-                for i in np.nonzero(np.sign(d[:-1]) * np.sign(d[1:]) < 0)[0]:
-                    cuts.append(optimize.brentq(
-                        lambda w: mu(w) - m, grid[i], grid[i + 1],
-                        xtol=1e-15))
-        c = 2. * a * t
-        f_E = energy_pdf(Ep)
-        for g in range(n_groups):
-            lo = max(-1., (edges[g] - Ep - a * a) / c)
-            hi = min(1., (edges[g + 1] - Ep - a * a) / c)
-            if hi <= lo:
-                continue
-            points = [lo] + sorted(x for x in cuts if lo < x < hi) + [hi]
-            for w0, w1 in zip(points[:-1], points[1:]):
-                w = 0.5 * (w1 - w0) * x_gl + 0.5 * (w1 + w0)
-                f = 0.5 * (w1 - w0) * wt_gl * angle_pdf(w, Ep) * f_E
-                if mus is None:
-                    for l in range(n_values):
-                        result[g, l] += np.sum(f * eval_legendre(l, mu(w)))
-                else:
-                    k = np.searchsorted(mus, mu(0.5 * (w0 + w1))) - 1
-                    result[g, min(max(k, 0), n_values - 1)] += np.sum(f)
-        # dE' = 2 Emax sin(theta) cos(theta) dtheta
-        return result * Emax * np.sin(2. * theta)
-
-    points = [p for p in breaks if 0. < p < Emax]
-    for edge in edges:
-        for s in (np.sqrt(edge) - a, np.sqrt(edge) + a):
-            if s * s < Emax:
-                points.append(s * s)
-    if mus is not None:
-        # E' where a group boundary is reached at a bin boundary m, and where
-        # the minimum lab cosine (for t < a) reaches m > 0
-        for m in mus[1:-1]:
-            points.append(a * a * (1. - m * m) if m > 0. else 0.)
-            for edge in edges:
-                points.append(edge + a * a - 2. * a * np.sqrt(edge) * m)
-        points = [p for p in points if 0. <= p < Emax]
-    thetas = np.arcsin(np.sqrt(np.array(sorted(set(points + [0., Emax])))
-                               / Emax))
-    result = np.zeros((n_groups, n_values))
-    for th0, th1 in zip(thetas[:-1], thetas[1:]):
-        if th1 > th0:
-            result += integrate.quad_vec(inner, th0, th1, epsabs=1e-15,
-                                         epsrel=1e-12)[0]
-    return result / (result[:, 0].sum() if mus is None else result.sum())
 
 
 def _kalbach_mann(ex, ep, slope, precompound):

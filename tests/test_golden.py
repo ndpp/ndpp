@@ -4,7 +4,8 @@ The golden outputs in golden/ were produced by this version of NDPP, whose
 kernels are verified against independent references in test_analytic.py
 and test_thermal.py; this test guards against unintended changes in the
 whole processing chain (adaptive incoming energy grids, the combination of
-reactions, thinning, and normalization).
+reactions, thinning, and normalization). Each case is written to an OpenMC
+HDF5 file and read back by NDPP, as a user's run reads its data.
 
 To regenerate the golden outputs after an intended change, run this file:
 
@@ -12,6 +13,7 @@ To regenerate the golden outputs after an intended change, run this file:
 
 """
 import os
+import tempfile
 
 import pytest
 
@@ -21,7 +23,7 @@ import openmc.mgxs
 import ndpp
 from compare import compare
 from synthetic import CASES, GROUPS, HISTOGRAM_BINS, NTHREADS, ORDER, \
-    SCATTER_FORMAT, save_results
+    SCATTER_FORMAT, save_results, write_library
 
 GOLDEN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'golden')
@@ -39,12 +41,14 @@ _SLOW = ['mixed', 'continuum']
 
 
 def _run(case, scatter_format, path, compression=None):
-    library = CASES[case]()
-    groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
-    is_neutron = isinstance(library, openmc.data.IncidentNeutron)
-    n = ndpp.Ndpp(library.name, None, is_neutron, groups, scatter_format,
-                  FORMATS[scatter_format], num_threads=NTHREADS,
-                  library=library)
+    with tempfile.TemporaryDirectory() as tmp:
+        write_library(tmp, {case: CASES[case]})
+        library = CASES[case]()
+        is_neutron = isinstance(library, openmc.data.IncidentNeutron)
+        groups = openmc.mgxs.EnergyGroups(GROUPS.copy())
+        n = ndpp.Ndpp(case, os.path.join(tmp, f'{case}.h5'), is_neutron,
+                      groups, scatter_format, FORMATS[scatter_format],
+                      num_threads=NTHREADS)
     n.process()
     save_results(n, path, compression)
 
