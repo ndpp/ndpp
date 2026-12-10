@@ -4,62 +4,143 @@
 Introduction
 ============
 
-`Monte Carlo`_ tallies are multi-variate functions integrated over some portion 
-of phase-space.  The variables of these functions for neutron simulation include 
-the neutron's incoming and outgoing energies (:math:`E'` and 
-:math:`E`, respectively), direction of motion and change in angle 
-(:math:`\Omega` and :math:`\mu`, respectively), and space (:math:`\vec{r}`).  
-In an analog tally, each of these dimensions must be adequately represented by 
-the sample population. In a production environment it can become prohibitively 
-costly to perform this tallying to a sufficient degree of convergence.  The 
-prime example of this is tallying multi-group scattering moments in a system 
-with anisotropic scattering. The analog Monte Carlo estimator for multi-group 
-scattering moments is:
+A Monte Carlo transport code can estimate multi-group cross sections, such as
+the scattering moment matrices and fission spectra a deterministic code needs,
+by tallying neutron interactions as they are simulated. The quantities that
+depend on what leaves a collision are the hardest to converge. The analog
+estimator of the group-to-group scattering moments of order :math:`l` in a
+region :math:`V`, for example, is
 
 .. math::
-    \Sigma_{s,l,g' \rightarrow g,i}\ =\ {\sum\limits_n\:\sum\limits_{MT}\:
-    \int\limits_{V_i} \int\limits_{E_{g'}}^{E_{g'-1}}\int\limits_{E_{g}}^{E_{g-1}}
-    \int\limits_{-1}^{1} \:N_{n,i}\:\sigma_{s,n,MT}(E')\:f_{n,MT}(E',E,\mu)\:
-    P_l(\mu)\:\phi(\vec{r},E')\:d\mu\:dE\:dE'\:dr^3
-    \over{\int\limits_{V_i}\int\limits_{E_{g'}}^{E_{g'-1}}\:\phi(\vec{r},E')\:
-    dE'\:dr^3}}
+    :label: analog-moments
 
-where :math:`l` is the Legendre-moment order, :math:`g'` and :math:`g` are the 
-incoming and outgoing energy groups, :math:`n` and :math:`MT` are the nuclide
-and reaction channels, and :math:`i` is the volumetric region of interest.
+    \Sigma_{s,l,g' \rightarrow g} = \frac{\displaystyle \int_V dV
+    \int_{E_{g'-1}}^{E_{g'}} dE \sum_{n} \sum_{r} N_n \sigma_{n,r}(E)
+    \int_{E_{g-1}}^{E_g} dE' \int_{-1}^{1} d\mu \, \nu_{n,r}(E)
+    f_{n,r}(E \rightarrow E', \mu) P_l(\mu) \, \phi(\mathbf{r}, E)}
+    {\displaystyle \int_V dV \int_{E_{g'-1}}^{E_{g'}} dE \, \phi(\mathbf{r},
+    E)}
 
-However, for certain tallies some of these variables are actually dependent 
-variables and the function relating the variables is known from the
-continuous-energy nuclear data.  In the above example of multi-group
-scattering moments, the :math:`f_{n,MT}(E',E,\mu)` is tabulated in the nuclear
-data as a function of the incoming energy, :math:`E'`. If this continuous functional
-form is tallied instead of a discrete event (like with an analog estimator), the
-tallies' rate of convergence will increased, as discussed in `Moment Tally`_.
+where :math:`E` and :math:`E'` are the incoming and outgoing neutron energies,
+:math:`\mu` is the cosine of the scattering angle in the laboratory frame,
+:math:`n` runs over the nuclides of the region with number densities
+:math:`N_n`, :math:`r` over their scattering reactions with cross sections
+:math:`\sigma_{n,r}`, neutron yields :math:`\nu_{n,r}`, and secondary energy
+and angle distributions :math:`f_{n,r}`, and :math:`P_l` is the Legendre
+polynomial of order :math:`l`. An analog estimator samples every one of these
+variables: a collision only scores when the outgoing neutron lands in group
+:math:`g`, and then with the Legendre polynomial of the cosine it happened to
+take. With many groups and anisotropic scattering, most collisions score to
+few entries of the matrix, and the variance of the higher moments converges
+slowly.
 
-However, these functions exist in various, non-concise forms within the
-nuclear data.  To convert these functions to a consistent and concise format such as
-functional expansion moments as the neutron tracking takes place would be 
-quite costly, outweighing any increase in convergence rate by the method.  
+The integrals over :math:`E'` and :math:`\mu` in :eq:`analog-moments` need not
+be sampled, since :math:`f_{n,r}` is known from the evaluated nuclear data.
+If, at every collision, the tally scores the integral of the distribution over
+the outgoing group and the Legendre polynomial instead of the outcome of one
+sampled event, every collision contributes to every outgoing group it can
+reach, and the moments converge much faster [Nelson2013]_. Evaluating those
+integrals during the simulation would be far too costly, however: the
+secondary distributions come in a dozen forms (tabulated or analytic,
+correlated or not, in the laboratory or the center-of-mass frame), and each
+must be integrated over every outgoing group at every collision.
 
-The Nuclear Data PreProcessor (NDPP) solves this problem by converting all the 
-various forms of these functions for each nuclide in to a single format for each
-tally type as a function of :math:`E'`.  The integration over outgoing energies
-is also performed, further lessening the dimensionality which must be resolved
-statistically.  
-
-If a Monte Carlo code takes advantage of the pre-processing performed by NDPP,
-the analog Monte Carlo estimator above is reduced to:
+The Nuclear Data Pre-Processor (NDPP) moves this work out of the transport
+code. For each nuclide and temperature it integrates the secondary
+distributions over the outgoing groups once, as functions of the incoming
+energy, and writes them as tables that the transport code interpolates at
+each collision. The estimator of :eq:`analog-moments` then reduces to
+scoring, at each collision or along each track, the product of the cross
+section and the pre-integrated matrix row at the particle's energy:
 
 .. math::
-    \Sigma_{s,E' \rightarrow g,i}(E',\mu)\ =\ \sum\limits_n\:\sum\limits_{MT}
-    \int\limits_{E_{g}}^{E_{g-1}}N_{n,i}\:\sigma_{s,n,MT}(E')\:
-    f_{n,MT}(E',E,\mu)dE
+    :label: ndpp-estimator
 
-where :math:`\int\limits_{E_{g}}^{E_{g-1}}f_{n,MT}(E',E,\mu)dE` is the term
-provided (as) a function of :math:`E'`) by NDPP.
+    \Sigma_{s,l,E \rightarrow g} = \sum_n \sum_r N_n \sigma_{n,r}(E)
+    \nu_{n,r}(E) \, S_{n,r,l,g}(E),
 
-NDPP currently only provides the values shown above for the scattering angular
-distribution and provides pre-integrated values of :math:`\chi_g`.
+where :math:`S_{n,r,l,g}(E)` is the quantity NDPP provides.
+
+--------
+Notation
+--------
+
+The rest of this manual uses the following conventions.
+
+* :math:`E` is the incoming neutron energy and :math:`E'` the outgoing
+  neutron energy, both in the laboratory frame and in eV.
+* The outgoing groups are bounded by energies :math:`E_0 < E_1 < \dots <
+  E_G`, the ``groups`` of the input, and group :math:`g` is the interval
+  :math:`[E_{g-1}, E_g]`. Group 1 is the lowest energy group, as in the
+  output file.
+* :math:`\mu` is the cosine of the angle between the incoming and outgoing
+  directions in the laboratory frame. Quantities in the center-of-mass frame
+  carry the subscript :math:`cm`: :math:`E'_{cm}` and :math:`\mu_{cm}`.
+* :math:`A` is the atomic weight ratio of the target (its mass in neutron
+  masses), and :math:`kT` its temperature in eV.
+* :math:`f(E \rightarrow E', \mu)` is a secondary distribution normalized so
+  that its integral over all :math:`E'` and :math:`\mu` is one.
+
+-----------------------------
+Quantities Computed by NDPP
+-----------------------------
+
+For a distribution :math:`f`, NDPP computes either the Legendre moments of
+each outgoing group,
+
+.. math::
+    :label: legendre-moments
+
+    S_{l,g}(E) = \int_{E_{g-1}}^{E_g} dE' \int_{-1}^{1} d\mu \, P_l(\mu)
+    f(E \rightarrow E', \mu), \qquad l = 0, 1, \dots, L,
+
+or, for the histogram representation, the probabilities of :math:`K`
+equal-width bins in the laboratory cosine,
+:math:`\mu_k = -1 + 2k/K`,
+
+.. math::
+    :label: histogram-bins
+
+    H_{k,g}(E) = \int_{E_{g-1}}^{E_g} dE' \int_{\mu_{k-1}}^{\mu_k} d\mu \,
+    f(E \rightarrow E', \mu), \qquad k = 1, \dots, K.
+
+The order :math:`L` (at most 10) or the number of bins :math:`K` (at most 32)
+is the ``order`` of the input. Both representations are discussed in
+:ref:`methods_angular`. From these, NDPP builds the following tables for each
+library, each a function of :math:`E`:
+
+Elastic scattering
+    :math:`S_{l,g}(E)` or :math:`H_{k,g}(E)` of elastic scattering (MT 2) at
+    each temperature, normalized so that the :math:`P_0` moments (or all
+    bins) sum to one over the outgoing groups. Below the free gas cutoff, the
+    distribution includes the thermal motion of the target
+    (:ref:`methods_free_gas`); above it, the target is at rest
+    (:ref:`methods_two_body`). For a thermal scattering library, this table
+    holds all of its scattering, elastic and inelastic
+    (:ref:`methods_thermal`).
+
+Inelastic scattering
+    The sum over the non-elastic, non-fission reactions :math:`r` that emit
+    prompt neutrons (the discrete inelastic levels and the continuum,
+    :math:`(n,xn)`, and reactions such as :math:`(n,n'\alpha)`) of the cross
+    section times the moments of each, :math:`\sum_r \sigma_r(E) S_{r,l,g}(E)`, so that the
+    :math:`P_0` moments sum to the total inelastic cross section. These
+    reactions do not depend on temperature.
+
+Nu-inelastic scattering
+    The same sum with each reaction also weighted by its neutron yield,
+    :math:`\sum_r \sigma_r(E) \nu_r(E) S_{r,l,g}(E)`, so that an
+    :math:`(n,2n)` reaction counts twice. This is the matrix used for
+    transport.
+
+Fission spectra
+    For fissionable nuclides, the total, prompt, and delayed (one per
+    precursor group) fission neutron spectra, integrated over each outgoing
+    group and normalized to one (:ref:`methods_chi`).
+
+Each of these tables is computed on its own grid of incoming energies, chosen
+so that linear interpolation between the grid points reproduces the
+integrals to within ``grid_tolerance`` (:ref:`methods_energy_grid`).
 
 ------------------------
 Overview of Program Flow
@@ -98,8 +179,20 @@ the following steps:
 
 All of step 2b is done by NDPP's C++ core, in parallel over incoming energies.
 
-.. _Monte Carlo: http://en.wikipedia.org/wiki/Monte_Carlo_method
-.. _Moment Tally: Adam G. Nelson and William R. Martin, "Improved Convergence of Monte Carlo
-  Generated Multi-Group Scattering Moments," *Proc. Int. Conf. Mathematics and
-  Computational Methods Applied to Nuclear Science and Engineering*, Sun Valley,
-  Idaho, May 5--9 (2013).
+The chapters that follow describe, in turn, the nuclear data NDPP reads
+(:ref:`methods_cross_sections`), how the angular dependence is represented
+(:ref:`methods_angular`), how a distribution is formed at an incoming energy
+between its tabulated ones (:ref:`methods_interpolation`), the integration of
+each kind of distribution (:ref:`methods_two_body`, :ref:`methods_free_gas`,
+:ref:`methods_continuum` and :ref:`methods_thermal`), the fission spectra
+(:ref:`methods_chi`), and the construction of the incoming energy grids
+(:ref:`methods_energy_grid`).
+
+----------
+References
+----------
+
+.. [Nelson2013] Adam G. Nelson and William R. Martin, "Improved Convergence of
+   Monte Carlo Generated Multi-Group Scattering Moments," *Proc. Int. Conf.
+   Mathematics and Computational Methods Applied to Nuclear Science and
+   Engineering*, Sun Valley, Idaho, May 5--9 (2013).
