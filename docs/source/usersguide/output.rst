@@ -12,8 +12,14 @@ written by version 1.0 of the format.
 In what follows, ``G`` is the number of outgoing groups and ``A`` is the
 number of angular values in each group-to-group entry: the Legendre order plus
 one for ``scatter_format = "legendre"``, or the number of cosine bins for
-``"histogram"``. Group indices are 1-based, and group 1 is the *lowest* energy
-group, in the order of the group edges.
+``"histogram"``.
+
+Group indices are 1-based, and group 1 is the *lowest* energy group, in the
+order of the group edges. This is the reverse of the usual convention in
+reactor physics, where group 1 is the highest energy group. It is chosen
+because Monte Carlo tallies bin outgoing energies in increasing order (as
+OpenMC's energy filters do), so data in this order can be used for tallying
+without being reversed.
 
 -------------
 File Contents
