@@ -225,6 +225,53 @@ NDPP_HD inline double tabular_pdf_in(const Tabular& t, std::size_t i, double x)
   return y;
 }
 
+// Legendre moments P_0 .. P_{n_moments - 1} of a tabular cosine density,
+// integrated interval by interval with the 20-point Gauss-Legendre rule. On
+// each interval a histogram or linear-linear density times P_l is a
+// polynomial of degree at most l + 1, which the rule integrates exactly (to
+// order 38); the smooth logarithmic laws are integrated to round-off. Kinks
+// at the tabulated points therefore cost no accuracy.
+NDPP_HD inline void tabular_cosine_moments(
+  const Tabular& t, int n_moments, double* moments)
+{
+  for (int l = 0; l < n_moments; ++l)
+    moments[l] = 0.;
+  for (std::size_t i = 0; i + 1 < t.n; ++i) {
+    const double a = t.x[i];
+    const double h = t.x[i + 1] - a;
+    if (!(h > 0.))
+      continue;
+    for (int q = 0; q < GL20_X_N; ++q) {
+      const double mu = a + GL20_X[q] * h;
+      const double w = GL20_W[q] * h * tabular_pdf_in(t, i, mu);
+      // P_l(mu) by the three-term recurrence
+      double p_prev = 1.;
+      double p_l = mu;
+      moments[0] += w;
+      if (n_moments > 1)
+        moments[1] += w * mu;
+      for (int l = 2; l < n_moments; ++l) {
+        const double p_next = ((2 * l - 1) * mu * p_l - (l - 1) * p_prev) / l;
+        p_prev = p_l;
+        p_l = p_next;
+        moments[l] += w * p_l;
+      }
+    }
+  }
+}
+
+// Integrals of a tabular cosine density over each cosine bin [mus[k],
+// mus[k + 1]], split at the tabulated points inside the bin by
+// tabular_integral: exact for histogram and linear-linear laws.
+NDPP_HD inline double tabular_integral(const Tabular& t, double lo, double hi);
+
+NDPP_HD inline void tabular_cosine_bins(
+  const Tabular& t, const double* mus, int n_mus, double* bins)
+{
+  for (int k = 0; k < n_mus - 1; ++k)
+    bins[k] = tabular_integral(t, mus[k], mus[k + 1]);
+}
+
 // Integral of a tabular density over [lo, hi]: histogram and linear-linear
 // laws exactly,
 // logarithmic laws with 8-point Gauss-Legendre quadrature per interval

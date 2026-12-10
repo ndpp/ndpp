@@ -58,10 +58,13 @@ struct Tabulated1DSet {
 };
 
 // Largest combined size of two consecutive tables of a set, which bounds the
-// size of a table interpolated between them
+// size of a table interpolated between them (zero for an empty set, whose
+// offset array may be null)
 NDPP_HD inline std::size_t max_pair_size(
   const std::size_t* offset, std::size_t n_tables)
 {
+  if (n_tables == 0)
+    return 0;
   std::size_t m = offset[1] - offset[0];
   for (std::size_t i = 0; i + 1 < n_tables; ++i) {
     const std::size_t s = offset[i + 2] - offset[i];
@@ -500,11 +503,12 @@ struct UncorrelatedTable {
   // Number of doubles of workspace that at() needs
   NDPP_HD std::size_t workspace_size() const
   {
-    const std::size_t ne = max_pair_size(edist.offset, n_energy_energy);
     const std::size_t na =
       n_angle_energy > 0 ? max_pair_size(adist.offset, n_angle_energy) : 2;
+    // Analytic spectra have no energy tables
     if (analytic.law != AnalyticEnergy::NONE)
       return AnalyticEnergy::workspace_size() + 3 * na;
+    const std::size_t ne = max_pair_size(edist.offset, n_energy_energy);
     return 3 * ne + 3 * na;
   }
 

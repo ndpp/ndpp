@@ -25,7 +25,6 @@ import time
 
 import numpy as np
 import h5py
-import scipy.special as ss
 
 import openmc.data
 from openmc.data.data import K_BOLTZMANN
@@ -77,8 +76,6 @@ _NUM_ENERGY_SUBDIV = 32
 # Low energy point to use to avoid division by zero (if 0 energy was used)
 _LOW_ENERGY = 1.e-5
 
-# Number of Lagrange interpolation points for kernel quadrature integration
-_K_LAGRANGE = 20
 
 
 class Ndpp(object):
@@ -547,12 +544,15 @@ class Ndpp(object):
         """
 
         # temporarily replace the lower group boundary to a low, nonzero number
-        # to avoid lots of if-branches later on
+        # to avoid lots of if-branches later on (the incoming energy grids
+        # are logarithmic); the C++ core integrates over the outgoing groups
+        # with the true boundary (see _outgoing_edges)
         if self.group_edges[0] == 0.:
             self.group_structure.group_edges[0] = _LOW_ENERGY
             replaced_low_energy = True
         else:
             replaced_low_energy = False
+        self._raised_lower_edge = replaced_low_energy
 
         for ikT, kT in enumerate(self.kTs):
             # Get temperature string
@@ -564,6 +564,22 @@ class Ndpp(object):
 
         if replaced_low_energy:
             self.group_structure.group_edges[0] = 0.
+        self._raised_lower_edge = False
+
+    @contextmanager
+    def _outgoing_edges(self):
+        """Restore the true lower group boundary (zero) while the C++ core
+        integrates over the outgoing groups, if :meth:`process` raised it to
+        build the incoming energy grids, so that no outgoing energy between
+        zero and that raised boundary is lost."""
+        if not getattr(self, '_raised_lower_edge', False):
+            yield
+            return
+        self.group_structure.group_edges[0] = 0.
+        try:
+            yield
+        finally:
+            self.group_structure.group_edges[0] = _LOW_ENERGY
 
     def _compute_neutron(self, ikT, kT, strT):
         """Compute the pre-processed data for IncidentNeutron data.
@@ -624,12 +640,13 @@ class Ndpp(object):
 
         with self._step(f'Thermal scattering at {strT}'):
             table, Ein_grid = self._thermal_table(kT, strT, mu_bins)
-            section = self._run_section(
-                _core.process_thermal, 'thermal scattering', table,
-                as_float64(Ein_grid),
-                self.tolerance, self.minimum_relative_threshold,
-                max(self.num_threads, 1),
-                self._core_settings(mu_bins, None, None, kT, 0.))
+            with self._outgoing_edges():
+                section = self._run_section(
+                    _core.process_thermal, 'thermal scattering', table,
+                    as_float64(Ein_grid),
+                    self.tolerance, self.minimum_relative_threshold,
+                    max(self.num_threads, 1),
+                    self._core_settings(mu_bins, kT, 0.))
         self.elastic_energy[strT] = section[0]
         self.elastic[strT] = SparseScatters(_sparse_scatters(section))
 
@@ -716,7 +733,9 @@ class Ndpp(object):
             # energy is integrated once, as IncidentNeutron data is; other
             # incoming energies use those results
             energy = np.asarray(inelastic_dist.energy, dtype=float)
-            tables = self._sab_tables(inelastic_dist, energy, kT, mu_bins)
+            with self._outgoing_edges():
+                tables = self._sab_tables(inelastic_dist, energy, kT,
+                                          mu_bins)
             nearest = (self.thermal_interpolation == 'nearest')
             thermal_args = (energy, tables, nearest)
             continuous = True
@@ -761,7 +780,7 @@ class Ndpp(object):
             as_float64(energy), False, 0.,
             max(self.num_threads, 1),
             as_float64(self.group_edges),
-            fmt == 'legendre', order, mu_bins, None, None,
+            fmt == 'legendre', order, mu_bins,
             self.library.atomic_weight_ratio, kT, 0., FREEGAS_TOLERANCE)
 
     def _run_section(self, run, what, *args):
@@ -792,18 +811,13 @@ class Ndpp(object):
             raise ArithmeticError(
                 f'{self.name}: {what}: {e}') from e
 
-    def _core_settings(self, mu_bins, mus_grid, wgts, kT, freegas_cutoff,
-                       chi=False):
+    def _core_settings(self, mu_bins, kT, freegas_cutoff, chi=False):
         """Settings of the C++ section drivers.
 
         Parameters
         ----------
         mu_bins : numpy.ndarray of float or None
             Cosine bin boundaries for the histogram representation
-        mus_grid : numpy.ndarray of float or None
-            Cosines of the Legendre quadrature
-        wgts : numpy.ndarray of float or None
-            Weights of the Legendre quadrature
         kT : float
             Target temperature in eV
         freegas_cutoff : float
@@ -825,8 +839,7 @@ class Ndpp(object):
             order = self.order if legendre else 0
         return _core.Settings(
             as_float64(self.group_edges),
-            legendre, order, mu_bins, mus_grid, wgts,
-            float(self.library.atomic_weight_ratio), kT, freegas_cutoff,
+            legendre, order, mu_bins, float(self.library.atomic_weight_ratio), kT, freegas_cutoff,
             FREEGAS_TOLERANCE)
 
     def _compute_elastic(self, kT, strT):
@@ -851,12 +864,6 @@ class Ndpp(object):
 
         # Set the freegas cutoff in units of eV
         freegas_cutoff = self.freegas_cutoff * kT
-
-        # Pre-calculate our quadrature weights if needed
-        if self.scatter_format == 'legendre':
-            mus_grid, wgts = initialize_quadrature(self.order)
-        else:
-            mus_grid, wgts = None, None
 
         # Create our mu_bins (which we do not need if doing Legendre)
         if self.scatter_format == 'legendre':
@@ -903,12 +910,7 @@ class Ndpp(object):
 
         Ein_grid = np.unique(Ein_grid)
 
-        # We want our lower Eout bound to be 0 for these integrations, so
-        # lets momentarily switch the group structure to have a 0 value
-        # at the bottom
-        if self.group_edges[0] == _LOW_ENERGY:
-            self.group_structure.group_edges[0] = 0.
-        try:
+        with self._outgoing_edges():
             rxn = self.library.reactions[_ELASTIC_MT]
             if freegas_cutoff > 0.:
                 check_free_gas_angles(rxn.products[0])
@@ -918,12 +920,7 @@ class Ndpp(object):
                 as_float64(Ein_grid),
                 self.tolerance, self.minimum_relative_threshold,
                 max(self.num_threads, 1),
-                self._core_settings(mu_bins, mus_grid, wgts, kT,
-                                    freegas_cutoff))
-        finally:
-            # Reverse what we did to the group structure
-            if self.group_edges[0] == 0.:
-                self.group_structure.group_edges[0] = _LOW_ENERGY
+                self._core_settings(mu_bins, kT, freegas_cutoff))
 
         self.elastic_energy[strT] = section[0]
         self.elastic[strT] = SparseScatters(_sparse_scatters(section))
@@ -982,12 +979,6 @@ class Ndpp(object):
         if not rxns:
             return
 
-        # Pre-calculate our quadrature integration weights if needed
-        if self.scatter_format == 'legendre':
-            mus_grid, wgts = initialize_quadrature(self.order)
-        else:
-            mus_grid, wgts = None, None
-
         # Create our mu_bins (which we do not need if doing Legendre)
         if self.scatter_format == 'legendre':
             mu_bins = None
@@ -1015,7 +1006,8 @@ class Ndpp(object):
         # The reactions are evaluated together, in parallel, and combined, so
         # the step names them all
         mts = _mt_list(rxn.mt for rxn in rxns)
-        with self._step(f'Inelastic scattering ({mts})'):
+        with self._step(f'Inelastic scattering ({mts})'), \
+                self._outgoing_edges():
             nu, plain = self._run_section(
                 _core.process_inelastic, 'inelastic scattering', tables,
                 np.array(job_group, dtype=np.int64),
@@ -1023,7 +1015,7 @@ class Ndpp(object):
                 offset.astype(np.int64), as_float64(np.concatenate(grids)),
                 self.tolerance, self.minimum_relative_threshold,
                 max(self.num_threads, 1),
-                self._core_settings(mu_bins, mus_grid, wgts, kT, 0.))
+                self._core_settings(mu_bins, kT, 0.))
         if len(nu[0]) == 0:
             return
 
@@ -1093,7 +1085,8 @@ class Ndpp(object):
         xs_grid = np.unique(np.clip(xs_funcs[0].x, self.group_edges[0],
                                     self.group_edges[-1]))
         mts = _mt_list(rxn.mt for rxn in rxns)
-        with self._step(f'Fission spectra ({mts}) at {strT}'):
+        with self._step(f'Fission spectra ({mts}) at {strT}'), \
+                self._outgoing_edges():
             section = self._run_section(
                 _core.process_chi, 'fission spectrum', tables,
                 [tabulated1d(x) for x in xs_funcs], offset.astype(np.int64),
@@ -1101,8 +1094,8 @@ class Ndpp(object):
                 as_float64(xs_grid),
                 self.tolerance, self.minimum_relative_threshold,
                 max(self.num_threads, 1),
-                self._core_settings(None, None, None, kT,
-                                    self.freegas_cutoff, chi=True))
+                self._core_settings(None, kT, self.freegas_cutoff,
+                                    chi=True))
 
         self.chi_energy[strT] = section[0]
         self.chi[strT] = SparseScatters(_sparse_scatters(section))
@@ -1329,96 +1322,6 @@ def _sparse_scatters(section):
         sparse.data = data[e, sparse.gout_min: sparse.gout_max + 1, :]
         out[e] = sparse
     return out
-
-
-def initialize_quadrature(order):
-    r"""Build the Lagrange-Gauss quadrature used to obtain Legendre moments.
-
-    The angular distribution is evaluated at the :data:`_K_LAGRANGE` roots
-    :math:`\mu_k` of :math:`P_K(\mu)`. Interpolating through those points
-    with Lagrange polynomials :math:`f_k(\mu)` and integrating each moment
-    with an :math:`N`-point Gauss-Legendre rule gives
-
-    .. math::
-
-        \int_{-1}^1 P_l(\mu) p(\mu) d\mu \approx \sum_k p(\mu_k)
-        \sum_n w_n P_l(\mu_n) f_k(\mu_n) = \sum_k p(\mu_k) W_{k,l}
-
-    where :math:`N = \lceil (K + L - 1) / 2 \rceil` is large enough to
-    integrate the product of the interpolant and :math:`P_L` exactly.
-
-    Parameters
-    ----------
-    order : int
-        Maximum Legendre order, :math:`L`
-
-    Returns
-    -------
-    mus_k : numpy.ndarray
-        Cosines at which the distribution must be evaluated
-    wgts : numpy.ndarray
-        Weights :math:`W_{k,l}` with shape (:data:`_K_LAGRANGE`, order + 1)
-
-    """
-    # Set our lab-frame angles to calculate at and calculate the weights
-    # of the quadrature integration
-    # N is the quadrature integration order and K is the number of Lagrange
-    # points
-
-    # First find our K zeros
-    # Set up the polynomial so we can find our poly.
-    coeffs = [0] * (_K_LAGRANGE + 1)
-    coeffs[-1] = 1
-    mus_k = np.polynomial.legendre.legroots(coeffs)
-    mus_k = np.ascontiguousarray(np.real(mus_k))
-
-    # Now we need to find how many orders (N) we need to include in our
-    # quadrature integration
-    N = int(np.ceil((_K_LAGRANGE + order - 1) / 2))
-
-    # With our N, find the quadrature points
-    mus_n, wgts_n = np.polynomial.legendre.leggauss(N)
-    mus_n = np.ascontiguousarray(mus_n)
-    wgts_n = np.ascontiguousarray(wgts_n)
-
-    # Now we have to find the values of \alpha_{k,n}, which is equal to
-    # the lagrange interpolating function evaluated at the quadrature
-    # points.
-    # First define the interpolationg function
-    def f_k(mu, k, mus_k):
-        """Evaluate the k-th Lagrange basis polynomial at mu."""
-        # mu is the value to to evaluate at
-        # k is the order of the lagrange function
-        # mus_k is a list of our interpolant points
-        num = 1.
-        denom = 1.
-        for i in range(len(mus_k)):
-            if i != k:
-                num *= (mu - mus_k[i])
-                denom *= (mus_k[k] - mus_k[i])
-        return num / denom
-
-    # Find \alpha_{k,n} all we need to do is evaluate f_k at mus_n
-    alpha_kn = np.empty((_K_LAGRANGE, len(mus_n)), float)
-    for k in range(_K_LAGRANGE):
-        for n in range(N):
-            alpha_kn[k, n] = f_k(mus_n[n], k, mus_k)
-
-    # Find the weights to use for each scattering moment Legendre order
-    # at every quadrature integration point
-    wgts_ln = np.empty((order + 1, N), float)
-    for l in range(order + 1):
-        for n in range(N):
-            wgts_ln[l, n] = wgts_n[n] * ss.eval_legendre(l, mus_n[n])
-
-    # Finally, to save expense later, lets now calculate
-    # wgts = \sum_{n} w_{l,n} * \alpha_{k, n}
-    wgts = np.empty((_K_LAGRANGE, order + 1), float)
-    for k in range(_K_LAGRANGE):
-        for l in range(order + 1):
-            wgts[k, l] = np.dot(wgts_ln[l, :], alpha_kn[k, :])
-
-    return mus_k, wgts
 
 
 def _sparsify(energy, data):
