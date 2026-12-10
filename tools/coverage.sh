@@ -7,8 +7,8 @@
 # pytest-cov. Both test suites are run, including the slow tests, and the
 # results are combined into one report per language.
 #
-# Usage (from the repository root, in an environment with NDPP's test
-# dependencies plus gcovr and pytest-cov):
+# Usage (from the repository root, with NDPP installed in place with its
+# coverage extra, pip install -Ceditable.mode=inplace -e ".[coverage]"):
 #
 #     tools/coverage.sh [output_directory]
 #
@@ -28,7 +28,7 @@ set -euo pipefail
 out=$(realpath -m "${1:-coverage}")
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-mkdir -p "$out"
+mkdir -p "$out/cpp_html"
 
 install_extension() {
   python -m pip install --no-build-isolation --no-deps \
@@ -48,7 +48,10 @@ cmake --build build/coverage-cpp -j >/dev/null
 # Start from zero counters
 find CMakeFiles build/coverage-cpp -name '*.gcda' -delete
 
-# Run both suites
+# Run both suites on one thread: gcov's counters are shared by all threads,
+# and their cache lines bouncing between cores slows the OpenMP loops by
+# more than an order of magnitude
+export OMP_THREAD_LIMIT=1
 ctest --test-dir build/coverage-cpp --output-on-failure
 python -m pytest tests --run-slow -q \
   --cov=ndpp --cov-report=term --cov-report="html:$out/python_html" \
@@ -60,6 +63,7 @@ gcovr --root "$root" \
   --filter 'ndpp/core/' --filter 'src/' \
   --exclude 'ndpp/core/constants_data.hpp' \
   --exclude-unreachable-branches --exclude-throw-branches \
+  --gcov-suspicious-hits-threshold 0 \
   --txt "$out/cpp.txt" --json-summary "$out/cpp.json" \
   --html-details "$out/cpp_html/index.html" \
   CMakeFiles build/coverage-cpp

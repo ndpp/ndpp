@@ -29,17 +29,16 @@ target_include_directories(ndpp_core INTERFACE
 target_compile_features(ndpp_core INTERFACE cxx_std_17)
 
 # Coverage instrumentation (tools/coverage.sh): every target that uses the
-# core is compiled and linked with gcov's flags, with little optimization so
+# core is compiled and linked with gcov's flags, without optimization so
 # that each line is attributed to itself
 if(NDPP_COVERAGE)
   if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     message(FATAL_ERROR "NDPP_COVERAGE needs GCC")
   endif()
-  # Non-atomic counters: atomic ones (the default with threads) make the
-  # OpenMP loops many times slower; a lost increment cannot turn a covered
-  # line into an uncovered one
+  # Non-atomic counters (tools/coverage.sh runs the tests on one thread);
+  # with optimization, inlined code is attributed to too few lines
   target_compile_options(ndpp_core INTERFACE
-    --coverage -fprofile-update=single -O1 -g)
+    --coverage -fprofile-update=single -O0 -g)
   target_link_options(ndpp_core INTERFACE --coverage)
 endif()
 
