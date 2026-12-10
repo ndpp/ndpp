@@ -30,9 +30,6 @@ struct Settings {
   int order;         // Legendre order
   const double* mus; // lab cosine bin boundaries (histogram)
   int n_mus;
-  const double* mus_grid; // Legendre quadrature of lab-frame integrals
-  int n_grid;
-  const double* wgts; // n_grid x (order + 1) quadrature weights
   double awr;
   double kT;
   double freegas_cutoff;    // incoming energy below which free gas is used
@@ -135,16 +132,13 @@ struct DistributionTable {
       // Discrete cosines are only handled in the lab frame
       if (cm && correlated.mu_type == ADIST_DISCRETE)
         return EVAL_UNSUPPORTED;
-      if (!cm && s.legendre && s.n_grid == 0 &&
-          correlated.mu_type != ADIST_DISCRETE)
-        return EVAL_UNSUPPORTED;
       const Correlated d = correlated.at(Ein, work, iwork);
       double* y = work + correlated.workspace_size();
       if (cm) {
         integrate_cm(d, Ein, s, out);
       } else {
         if (s.legendre) {
-          d.adist_moments(s.mus_grid, s.n_grid, s.wgts, na, y);
+          d.adist_moments(na, y);
         } else {
           d.adist_bins(s.mus, s.n_mus, y);
         }
@@ -172,7 +166,7 @@ struct DistributionTable {
         integrate_cm(d, Ein, s, out);
       } else {
         if (s.legendre) {
-          d.angle_moments(s.mus_grid, s.n_grid, s.wgts, na, y);
+          d.angle_moments(na, y);
         } else {
           d.angle_bins(s.mus, s.n_mus, y);
         }
@@ -445,9 +439,6 @@ private:
     h.legendre = false;
     h.mus = all_mu;
     h.n_mus = 2;
-    h.mus_grid = nullptr;
-    h.n_grid = 0;
-    h.wgts = nullptr;
     return h;
   }
 };

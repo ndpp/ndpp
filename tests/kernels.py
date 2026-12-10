@@ -13,7 +13,7 @@ import openmc.data
 import openmc.stats
 
 from ndpp import _core
-from ndpp.ndpp import FREEGAS_TOLERANCE, initialize_quadrature
+from ndpp.ndpp import FREEGAS_TOLERANCE
 from ndpp.tables import reaction_table, chi_table
 
 
@@ -88,15 +88,13 @@ def evaluate(dist, Ein, edges, awr, order=None, mus=None,
     table = reaction_table(rxn, rxn.products[0], xs, awr)
     legendre = order is not None
     if legendre:
-        mus_grid, wgts = initialize_quadrature(order)
         mus = None
     else:
-        mus_grid = wgts = None
         mus = np.asarray(mus, dtype=np.float64)
         order = 0
     return _core.evaluate_reaction(
         table, Ein, np.asarray(edges, dtype=np.float64), legendre, order,
-        mus, mus_grid, wgts, float(awr), kT, freegas_cutoff, tolerance)
+        mus, float(awr), kT, freegas_cutoff, tolerance)
 
 
 def evaluate_chi(rxn, Ein, edges, n_delayed=0, awr=235.):
@@ -106,7 +104,7 @@ def evaluate_chi(rxn, Ein, edges, n_delayed=0, awr=235.):
     table = chi_table(rxn, awr, n_delayed)
     return _core.evaluate_chi(
         table, Ein, np.asarray(edges, dtype=np.float64), False, 0,
-        np.array([-1., 1.]), None, None, float(awr), 0., 0.,
+        np.array([-1., 1.]), float(awr), 0., 0.,
         FREEGAS_TOLERANCE)
 
 

@@ -135,33 +135,17 @@ struct Uncorrelated {
     }
   }
 
-  // Legendre moments of the angular distribution from the Lagrange-Gauss
-  // quadrature: values at mus_grid (n_grid points) times wgts
-  // [n_grid x n_moments]
-  NDPP_HD void angle_moments(const double* mus_grid, int n_grid,
-    const double* wgts, int n_moments, double* moments) const
+  // Legendre moments of the angular distribution, integrated exactly on
+  // each tabulated interval (tabular_cosine_moments)
+  NDPP_HD void angle_moments(int n_moments, double* moments) const
   {
-    for (int l = 0; l < n_moments; ++l)
-      moments[l] = 0.;
-    for (int p = 0; p < n_grid; ++p) {
-      const double value = adist_eval(mus_grid[p]);
-      for (int l = 0; l < n_moments; ++l) {
-        moments[l] += value * wgts[p * n_moments + l];
-      }
-    }
+    tabular_cosine_moments(adist, n_moments, moments);
   }
 
   // Integrals of the angular distribution over each cosine bin
   NDPP_HD void angle_bins(const double* mus, int n_mus, double* bins) const
   {
-    for (int l = 0; l < n_mus - 1; ++l) {
-      double value = 0.;
-      const double dmu = mus[l + 1] - mus[l];
-      for (int p = 0; p < N_QUAD; ++p) {
-        value += GL20_W[p] * adist_eval(GL20_X[p] * dmu + mus[l]);
-      }
-      bins[l] = value * dmu;
-    }
+    tabular_cosine_bins(adist, mus, n_mus, bins);
   }
 };
 
@@ -332,30 +316,35 @@ struct Correlated {
     }
   }
 
+  // Cosine distribution i as a tabular density
+  NDPP_HD Tabular adist(std::size_t i) const
+  {
+    return {adists_x + i * max_points, adists_p + i * max_points,
+      static_cast<std::size_t>(adists_dim[i]), adists_interp[i]};
+  }
+
   // Legendre moments of each cosine distribution into moments
   // [n_adists x n_moments]: sums over the points of discrete distributions,
-  // the Lagrange-Gauss quadrature (mus_grid, wgts) for continuous ones
-  NDPP_HD void adist_moments(const double* mus_grid, int n_grid,
-    const double* wgts, int n_moments, double* moments) const
+  // exact integrals on each tabulated interval of continuous ones
+  // (tabular_cosine_moments)
+  NDPP_HD void adist_moments(int n_moments, double* moments) const
   {
     for (std::size_t i = 0; i < n_adists; ++i) {
       double* row = moments + i * n_moments;
-      for (int l = 0; l < n_moments; ++l)
-        row[l] = 0.;
       if (adists_type[i] == ADIST_DISCRETE) {
+        for (int l = 0; l < n_moments; ++l)
+          row[l] = 0.;
         for (int k = 0; k < adists_dim[i]; ++k) {
           const double x = adists_x[i * max_points + k];
           const double p = adists_p[i * max_points + k];
           for (int l = 0; l < n_moments; ++l)
             row[l] += p * eval_legendre(l, x);
         }
+      } else if (adists_type[i] == ADIST_UNIFORM) {
+        for (int l = 0; l < n_moments; ++l)
+          row[l] = l == 0 ? 1. : 0.;
       } else {
-        for (int q = 0; q < n_grid; ++q) {
-          const double value = adist_eval(i, mus_grid[q]);
-          for (int l = 0; l < n_moments; ++l) {
-            row[l] += value * wgts[q * n_moments + l];
-          }
-        }
+        tabular_cosine_moments(adist(i), n_moments, row);
       }
     }
   }
@@ -367,9 +356,9 @@ struct Correlated {
     const int n_bins = n_mus - 1;
     for (std::size_t i = 0; i < n_adists; ++i) {
       double* row = bins + i * n_bins;
-      for (int l = 0; l < n_bins; ++l)
-        row[l] = 0.;
       if (adists_type[i] == ADIST_DISCRETE) {
+        for (int l = 0; l < n_bins; ++l)
+          row[l] = 0.;
         // Put each discrete cosine's probability in its bin; a cosine on the
         // upper boundary goes in the last bin
         for (int k = 0; k < adists_dim[i]; ++k) {
@@ -381,15 +370,11 @@ struct Correlated {
             l = n_bins - 1;
           row[l] += adists_p[i * max_points + k];
         }
+      } else if (adists_type[i] == ADIST_UNIFORM) {
+        for (int l = 0; l < n_bins; ++l)
+          row[l] = 0.5 * (mus[l + 1] - mus[l]);
       } else {
-        for (int l = 0; l < n_bins; ++l) {
-          double value = 0.;
-          const double dmu = mus[l + 1] - mus[l];
-          for (int p = 0; p < N_QUAD; ++p) {
-            value += GL20_W[p] * adist_eval(i, GL20_X[p] * dmu + mus[l]);
-          }
-          row[l] = value * dmu;
-        }
+        tabular_cosine_bins(adist(i), mus, n_mus, row);
       }
     }
   }
