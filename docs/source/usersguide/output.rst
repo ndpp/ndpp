@@ -96,11 +96,11 @@ One group for each processed temperature.
                whole S(a,b) scattering (elastic and inelastic).
              - **chi_energy** (*double[N]*) -- Incoming energies in eV of the
                fission spectra (fissionable libraries only)
-             - **total_chi**, **total__g_min**, **total__g_max** -- Total
-               fission spectrum, in the sparse layout for spectra described
-               below
-             - **prompt_chi**, **prompt__g_min**, **prompt__g_max** -- Prompt
-               fission spectrum
+             - **total_chi**, **total_chi_g_min**, **total_chi_g_max** --
+               Total fission spectrum, in the sparse layout for spectra
+               described below
+             - **prompt_chi**, **prompt_chi_g_min**, **prompt_chi_g_max** --
+               Prompt fission spectrum
 
 **/<library name>/<T>K/delayed_chi/**
 

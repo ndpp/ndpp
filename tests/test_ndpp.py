@@ -190,3 +190,30 @@ def test_nu_inelastic_hdf5_round_trip(tmp_path):
     for ei in range(3):
         assert np.array_equal(m.inelastic[ei].toarray(), plain[ei])
         assert np.array_equal(m.nu_inelastic[ei].toarray(), nu[ei])
+
+
+def test_chi_hdf5_round_trip(tmp_path):
+    # Each fission spectrum is written with bounds named '<x>_chi_g_min' and
+    # '<x>_chi_g_max' and must read back unchanged
+    import h5py
+    from ndpp.sparsescatter import SparseScatter, SparseScatters
+    n = _ndpp(CASES['mixed']())
+    n.fissionable = True
+    n._compute_chi(0.0253, '294K')
+    # to_hdf5 writes the spectra in the temperature group of the elastic data
+    n.elastic_energy['294K'] = np.array([1., 2.])
+    n.elastic['294K'] = SparseScatters(
+        [SparseScatter(np.zeros((n.num_groups, n.num_angle)))] * 2)
+    path = tmp_path / 'ndpp.h5'
+    with h5py.File(path, 'w') as f:
+        n.to_hdf5(f)
+    with h5py.File(path, 'r') as f:
+        names = set(f[n.name]['294K'])
+        assert {'total_chi_g_min', 'total_chi_g_max', 'prompt_chi_g_min',
+                'prompt_chi_g_max'} <= names
+        assert not any('__' in name for name in names)
+        m = _ndpp(CASES['mixed']())
+        m.from_hdf5(f[n.name])
+    assert np.array_equal(m.chi_energy['294K'], n.chi_energy['294K'])
+    for a, b in zip(m.chi['294K'], n.chi['294K']):
+        assert np.array_equal(a.toarray(), b.toarray())

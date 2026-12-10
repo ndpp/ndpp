@@ -1164,9 +1164,9 @@ class Ndpp(object):
                     g_out_bounds, flattened = \
                         _sparsify_chi(energy, self.chi[T], i)
                     Tgroup.create_dataset(label + 'chi', data=flattened)
-                    Tgroup.create_dataset(label + "_g_min",
+                    Tgroup.create_dataset(label + 'chi_g_min',
                                           data=g_out_bounds[:, 0])
-                    Tgroup.create_dataset(label + "_g_max",
+                    Tgroup.create_dataset(label + 'chi_g_max',
                                           data=g_out_bounds[:, 1])
 
                 # Do for delayed
@@ -1216,12 +1216,15 @@ class Ndpp(object):
                 # Get Chi
                 if 'chi_energy' in Tgroup:
                     self.chi_energy[T] = Tgroup['chi_energy'][()]
+                    # Files written before the bounds were named
+                    # '<x>_chi_g_min' used '<x>__g_min'
+                    sep = '_chi_' if 'total_chi_g_min' in Tgroup else '__'
                     total_flat = Tgroup['total_chi'][()]
-                    total_g_min = Tgroup['total__g_min'][()] - 1
-                    total_g_max = Tgroup['total__g_max'][()] - 1
+                    total_g_min = Tgroup[f'total{sep}g_min'][()] - 1
+                    total_g_max = Tgroup[f'total{sep}g_max'][()] - 1
                     prompt_flat = Tgroup['prompt_chi'][()]
-                    prompt_g_min = Tgroup['prompt__g_min'][()] - 1
-                    prompt_g_max = Tgroup['prompt__g_max'][()] - 1
+                    prompt_g_min = Tgroup[f'prompt{sep}g_min'][()] - 1
+                    prompt_g_max = Tgroup[f'prompt{sep}g_max'][()] - 1
 
                     dgroup = Tgroup['delayed_chi']
                     delay_flat_self = [None] * self.num_delayed_groups
