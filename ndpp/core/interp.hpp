@@ -263,8 +263,7 @@ NDPP_HD inline void tabular_cosine_moments(
 // Integrals of a tabular cosine density over each cosine bin [mus[k],
 // mus[k + 1]], split at the tabulated points inside the bin by
 // tabular_integral: exact for histogram and linear-linear laws.
-NDPP_HD inline double tabular_integral(
-  const Tabular& t, double lo, double hi);
+NDPP_HD inline double tabular_integral(const Tabular& t, double lo, double hi);
 
 NDPP_HD inline void tabular_cosine_bins(
   const Tabular& t, const double* mus, int n_mus, double* bins)

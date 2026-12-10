@@ -856,7 +856,8 @@ struct OwnedSettings {
   ndpp::Settings s {};
 
   OwnedSettings(const Array1D& Eouts, bool legendre, int order,
-    const OptArray1D& mus, double awr, double kT, double freegas_cutoff, double freegas_tolerance)
+    const OptArray1D& mus, double awr, double kT, double freegas_cutoff,
+    double freegas_tolerance)
   {
     s.Eouts = Eouts.data();
     s.n_edges = n_edges_checked(Eouts);
@@ -892,12 +893,11 @@ constexpr const char* UNSUPPORTED =
 // thermal scattering data (ThermalTable) at one incoming energy
 template<class T>
 OutArray evaluate_table(const T& r, double Ein, const Array1D& Eouts,
-  bool legendre, int order, const OptArray1D& mus,
-  double awr, double kT, double freegas_cutoff,
-  double freegas_tolerance)
+  bool legendre, int order, const OptArray1D& mus, double awr, double kT,
+  double freegas_cutoff, double freegas_tolerance)
 {
-  OwnedSettings os(Eouts, legendre, order, mus, awr, kT,
-    freegas_cutoff, freegas_tolerance);
+  OwnedSettings os(
+    Eouts, legendre, order, mus, awr, kT, freegas_cutoff, freegas_tolerance);
   const ndpp::Settings& s = os.s;
   std::vector<double> work(r.view().workspace_size(s));
   std::vector<int> iwork(r.view().int_workspace_size() + 1);
@@ -918,12 +918,11 @@ OutArray evaluate_table(const T& r, double Ein, const Array1D& Eouts,
 template<class T>
 nb::tuple linearize_table(const T& r, const Array1D& Ein_grid, double tolerance,
   double min_rel_threshold, int num_threads, const Array1D& Eouts,
-  bool legendre, int order, const OptArray1D& mus,
-  double awr, double kT, double freegas_cutoff,
-  double freegas_tolerance)
+  bool legendre, int order, const OptArray1D& mus, double awr, double kT,
+  double freegas_cutoff, double freegas_tolerance)
 {
-  OwnedSettings os(Eouts, legendre, order, mus, awr, kT,
-    freegas_cutoff, freegas_tolerance);
+  OwnedSettings os(
+    Eouts, legendre, order, mus, awr, kT, freegas_cutoff, freegas_tolerance);
   const ndpp::Settings s = os.s;
   const auto& rt = r.view();
   const long n_intervals = static_cast<long>(Ein_grid.shape(0)) - 1;
@@ -977,13 +976,12 @@ nb::tuple linearize_table(const T& r, const Array1D& Ein_grid, double tolerance,
 // indexed by [energy, group, order or bin].
 OutArray integrate_tables(nb::handle distribution, const Array1D& energies,
   bool center_of_mass, double q_value, int num_threads, const Array1D& Eouts,
-  bool legendre, int order, const OptArray1D& mus,
-  double awr, double kT, double freegas_cutoff,
-  double freegas_tolerance)
+  bool legendre, int order, const OptArray1D& mus, double awr, double kT,
+  double freegas_cutoff, double freegas_tolerance)
 {
   const ndpp::DistributionTable d = distribution_table(distribution);
-  OwnedSettings os(Eouts, legendre, order, mus, awr, kT,
-    freegas_cutoff, freegas_tolerance);
+  OwnedSettings os(
+    Eouts, legendre, order, mus, awr, kT, freegas_cutoff, freegas_tolerance);
   const ndpp::Settings s = os.s;
   const long ne = static_cast<long>(energies.shape(0));
   const std::size_t n = static_cast<std::size_t>(s.n_groups() * s.n_angle());
@@ -1037,12 +1035,13 @@ OutArray integrate_tables(nb::handle distribution, const Array1D& energies,
 class SectionSettings {
 public:
   SectionSettings(const Array1D& Eouts, bool legendre, int order,
-    const OptArray1D& mus, double awr, double kT, double freegas_cutoff, double freegas_tolerance)
+    const OptArray1D& mus, double awr, double kT, double freegas_cutoff,
+    double freegas_tolerance)
     : eouts_(to_vector(Eouts))
   {
     // Validate as OwnedSettings does, then point at the copies
-    OwnedSettings os(Eouts, legendre, order, mus, awr, kT,
-      freegas_cutoff, freegas_tolerance);
+    OwnedSettings os(
+      Eouts, legendre, order, mus, awr, kT, freegas_cutoff, freegas_tolerance);
     s_ = os.s;
     if (mus)
       mus_ = to_vector(*mus);
@@ -1277,19 +1276,19 @@ NB_MODULE(_core, m)
     .def(nb::init<nb::list, int, bool, double>(), "products"_a, "n_delayed"_a,
       "center_of_mass"_a, "q_value"_a);
   m.def("evaluate_chi", &evaluate_table<ChiTable>, "chi"_a, "Ein"_a, "Eouts"_a,
-    "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
-    "freegas_tolerance"_a);
+    "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a,
+    "freegas_cutoff"_a, "freegas_tolerance"_a);
   m.def("linearize_chi", &linearize_table<ChiTable>, "chi"_a, "Ein_grid"_a,
     "tolerance"_a, "min_rel_threshold"_a, "num_threads"_a, "Eouts"_a,
-    "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
-    "freegas_tolerance"_a);
+    "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a,
+    "freegas_cutoff"_a, "freegas_tolerance"_a);
   m.def("evaluate_reaction", &evaluate_table<ReactionTable>, "reaction"_a,
-    "Ein"_a, "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
-    "freegas_tolerance"_a);
+    "Ein"_a, "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a,
+    "kT"_a, "freegas_cutoff"_a, "freegas_tolerance"_a);
   m.def("linearize_reaction", &linearize_table<ReactionTable>, "reaction"_a,
     "Ein_grid"_a, "tolerance"_a, "min_rel_threshold"_a, "num_threads"_a,
-    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
-    "freegas_tolerance"_a);
+    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a,
+    "freegas_cutoff"_a, "freegas_tolerance"_a);
 
   nb::class_<ThermalElastic>(m, "ThermalElastic")
     .def_static("coherent", &ThermalElastic::coherent, "bragg_edges"_a,
@@ -1307,23 +1306,22 @@ NB_MODULE(_core, m)
       "n_mu"_a, "energy"_a, "tables"_a, "nearest"_a, "elastic"_a,
       "energy_max"_a);
   m.def("evaluate_thermal", &evaluate_table<ThermalTable>, "thermal"_a, "Ein"_a,
-    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
-    "freegas_tolerance"_a);
+    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a,
+    "freegas_cutoff"_a, "freegas_tolerance"_a);
   m.def("linearize_thermal", &linearize_table<ThermalTable>, "thermal"_a,
     "Ein_grid"_a, "tolerance"_a, "min_rel_threshold"_a, "num_threads"_a,
-    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
-    "freegas_tolerance"_a);
+    "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a,
+    "freegas_cutoff"_a, "freegas_tolerance"_a);
   m.def("integrate_tables", &integrate_tables, "distribution"_a, "energies"_a,
     "center_of_mass"_a, "q_value"_a, "num_threads"_a, "Eouts"_a, "legendre"_a,
-    "order"_a, "mus"_a.none(), "awr"_a,
-    "kT"_a, "freegas_cutoff"_a, "freegas_tolerance"_a);
+    "order"_a, "mus"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
+    "freegas_tolerance"_a);
 
   nb::class_<SectionSettings>(m, "Settings")
-    .def(
-      nb::init<const Array1D&, bool, int, const OptArray1D&, double, double,
-        double, double>(),
-      "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a, "freegas_cutoff"_a,
-      "freegas_tolerance"_a);
+    .def(nb::init<const Array1D&, bool, int, const OptArray1D&, double, double,
+           double, double>(),
+      "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a,
+      "freegas_cutoff"_a, "freegas_tolerance"_a);
   m.def(
     "process_elastic",
     [](const ReactionTable& t, const Array1D& grid, double tol, double thr,
