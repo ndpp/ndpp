@@ -15,5 +15,6 @@ significantly enhanced Figure-of-Merit.
 
     install
     input
+    output
     utilities
     troubleshoot

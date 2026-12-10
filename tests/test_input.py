@@ -1,6 +1,7 @@
 """Tests of the TOML input file (ndpp.input) and the ndpp command
 (ndpp.cli): defaults, every kind of user error, checks against the nuclear
 data and the output file, and small end-to-end runs."""
+import re
 import textwrap
 import warnings
 
@@ -12,6 +13,7 @@ import openmc.stats
 import pytest
 
 from ndpp.cli import main
+from ndpp.ndpp import _mt_list
 from ndpp.input import InputError, InputWarning, read_input, resolve_input, \
     SETTINGS_DEFAULTS
 
@@ -54,7 +56,7 @@ def test_minimal_input_defaults(tmp_path):
     assert inp.libraries == ['Fe56']
     assert inp.thermal == []
     assert inp.temperatures == 'all'
-    assert inp.temperature_tolerance == 10.
+    assert inp.temperature_tolerance == 50.
     assert inp.groups == 'CASMO-8'
     assert np.array_equal(inp.group_edges,
                           openmc.mgxs.GROUP_STRUCTURES['CASMO-8'])
@@ -366,7 +368,7 @@ def test_temperature_matching(tmp_path, data_dir):
             temperatures = [300, 590, 450]
             groups = "CASMO-8"
             """)
-    # 300 K matches 294 K and 590 K matches 600 K (both within 10 K); no
+    # 300 K matches 294 K and 590 K matches 600 K (both within 50 K); no
     # library has 450 K, and c_Synth has no 600 K
     assert plan.libraries[0].temperatures == ['294K', '600K']
     assert plan.libraries[1].temperatures == ['294K']
@@ -399,7 +401,7 @@ def test_library_with_no_temperature_is_skipped(tmp_path, data_dir):
             """)
     assert [p.name for p in plan.libraries] == ['Fe56']
     messages = [str(w.message) for w in caught]
-    assert 'c_Synth has no temperature within 10 K of 1000 K' in messages[0]
+    assert 'c_Synth has no temperature within 50 K of 1000 K' in messages[0]
     assert 'c_Synth has none of the requested temperatures' in messages[1]
 
 
@@ -543,7 +545,7 @@ def test_check_and_overrides(tmp_path, data_dir, capsys):
     assert main([str(path), '--check', '--threads', '3', '--output',
                  str(tmp_path / 'x.h5')]) == 0
     captured = capsys.readouterr()
-    assert 'ndpp: warning: Fe56 has no temperature within 10 K of 450 K' \
+    assert 'ndpp: warning: Fe56 has no temperature within 50 K of 450 K' \
         in captured.err
     assert 'Threads:         3 (3)' in captured.out
     assert str(tmp_path / 'x.h5') in captured.out
@@ -592,3 +594,31 @@ def test_run_quietly(tmp_path, data_dir, capsys):
     assert main([str(path)]) == 0
     assert capsys.readouterr().out == ''
     assert (tmp_path / 'ndpp_lib.h5').exists()
+
+
+def test_run_verbosely(tmp_path, data_dir, capsys):
+    # Verbosity 2 names each step (the kind of data, its reactions and its
+    # temperature) with its wall time, and each library's total time
+    path = data_input(tmp_path, data_dir, """
+        libraries = ["Fe56"]
+        thermal = ["c_Synth"]
+        temperatures = [294]
+        groups = [1e-5, 1.0, 2e7]
+        [run]
+        verbosity = 2
+        """ + FAST)
+    assert main([str(path)]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r'  Elastic scattering \(MT 2\) at 294K \.\.\. '
+                     r'\d+\.\d s\n', out)
+    assert re.search(r'  Thermal scattering at 294K \.\.\. \d+\.\d s\n', out)
+    assert re.search(r'  Fe56 written \(\d+\.\d s\)\n', out)
+
+
+@pytest.mark.parametrize('mts, expected', [
+    ([2], 'MT 2'),
+    ([91, 16, 17, 51, 52, 53], 'MT 16-17, 51-53, 91'),
+    ([18, 19, 20, 21, 38], 'MT 18-21, 38'),
+])
+def test_mt_list(mts, expected):
+    assert _mt_list(mts) == expected

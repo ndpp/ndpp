@@ -261,7 +261,7 @@ the following steps must be taken:
    actual ACE files.
 4. Additionally, you may need to change any occurrences of upper-case "ACE"
    within the ``cross_sections.xml`` file to lower-case.
-5. Either set the :ref:`cross_sections` in a settings.xml file or the
+5. Either set the ``cross_sections`` key of the NDPP input file or the
    :envvar:`CROSS_SECTIONS` environment variable to the absolute path of the
    ``cross_sections.xml`` file.
 
@@ -271,7 +271,7 @@ Using Cross Sections from MCNP
 To use cross sections distributed with MCNP, change the <directory> element in
 the ``cross_sections.xml`` file in the root directory of the NDPP distribution
 to the location of the MCNP cross sections. Then, either set the
-:ref:`cross_sections` in a settings.xml file or the :envvar:`CROSS_SECTIONS`
+``cross_sections`` key of the NDPP input file or the :envvar:`CROSS_SECTIONS`
 environment variable to the absolute path of the ``cross_sections.xml`` file.
 
 Using Cross Sections from Serpent
@@ -280,7 +280,7 @@ Using Cross Sections from Serpent
 To use cross sections distributed with Serpent, change the <directory> element
 in the ``cross_sections_serpent.xml`` file in the root directory of the NDPP
 distribution to the location of the Serpent cross sections. Then, either set the
-:ref:`cross_sections` in a settings.xml file or the :envvar:`CROSS_SECTIONS`
+``cross_sections`` key of the NDPP input file or the :envvar:`CROSS_SECTIONS`
 environment variable to the absolute path of the ``cross_sections_serpent.xml``
 file.
 

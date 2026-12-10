@@ -188,7 +188,7 @@ class Input:
     libraries: str | list = field(default_factory=list)
     thermal: str | list = field(default_factory=list)
     temperatures: str | list = 'all'
-    temperature_tolerance: float = 10.
+    temperature_tolerance: float = 50.
     groups: str | None = None
     group_edges: np.ndarray | None = None
     scatter_format: str = 'legendre'

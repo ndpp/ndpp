@@ -9,6 +9,7 @@ common processing options, and reads and writes the resulting HDF5 library.
 from collections.abc import Mapping
 from numbers import Integral, Real
 import os
+import time
 
 import numpy as np
 import h5py
@@ -465,11 +466,14 @@ class NdppLibrary(object):
                                  path + ")")
                     continue
                 self._report("Evaluating " + name)
+                start = time.perf_counter()
                 ndpp = self._ndpps[i]
                 if ndpp is None:
                     ndpp = self._make_ndpp(i)
                 ndpp.process()
                 self._write(f, ndpp)
+                self._report(f"  {name} written "
+                             f"({time.perf_counter() - start:.1f} s)")
                 self._ndpps[i] = ndpp if keep_in_memory else None
 
     def process(self):

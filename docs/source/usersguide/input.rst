@@ -4,17 +4,39 @@
 Writing the Input File
 ========================
 
-An NDPP run is described by one TOML_ file, by convention named
-``ndpp.toml``. TOML is a small, readable configuration format: ``key = value``
-lines, grouped into tables that start with a ``[table]`` header. NDPP reads it
-with Python's standard :mod:`tomllib` module.
+An NDPP run is described by one input file written in TOML_. The file can have
+any name; ``ndpp.toml`` is used in the examples here.
 
-NDPP reads its nuclear data with the :mod:`openmc.data` package, so the
-libraries to process are the HDF5 libraries listed in an OpenMC
-``cross_sections.xml`` file. One run processes libraries for one incident
-particle and writes them to one HDF5 file, which holds one group structure.
-Processing a second group structure, or another particle, is a second run with
-its own output file, so a change to one never forces the other to be redone.
+NDPP processes the HDF5 nuclear data libraries listed in a
+``cross_sections.xml`` file in OpenMC's format. One run processes libraries for
+one incident particle and writes them to one HDF5 file, which holds one group
+structure. Processing a second group structure, or another particle, is a
+second run with its own output file, so a change to one never forces the other
+to be redone.
+
+-----------
+TOML Basics
+-----------
+
+TOML is a small, readable configuration format. The parts of it that NDPP
+input uses are:
+
+* ``key = value`` lines, one setting per line.
+* Strings, which must be in double quotes: ``groups = "CASMO-70"``. A word
+  without quotes is an error.
+* Numbers, which are written without quotes: ``order = 3``,
+  ``grid_tolerance = 1e-3``, ``temperatures = [294.0]``. ``inf`` is infinity.
+* Lists, which are in square brackets with their entries separated by commas:
+  ``libraries = ["H1", "O16"]``. A list can span several lines.
+* Tables, which start with a header in square brackets, such as
+  ``[settings]``, on a line of its own. Every key after a header belongs to
+  that table, until the next header, so the top-level keys must come before
+  the first table.
+* Comments, which start with ``#`` and run to the end of the line.
+
+The `TOML website`_ has a short introduction to the whole format.
+
+.. _TOML website: https://toml.io/en/
 
 ---------------
 A Short Example
@@ -41,7 +63,8 @@ A Short Example
     [output]
     path = "ndpp_casmo70.h5"
 
-Only ``groups`` and the libraries are required; everything else has a default.
+Only ``groups`` and the libraries (``libraries``, ``thermal`` or both) are
+required; everything else has a default.
 Relative paths are taken relative to the folder that holds the input file, and
 ``~`` and environment variables such as ``$HOME`` are expanded.
 
@@ -53,9 +76,9 @@ NDPP is run with the ``ndpp`` command (or ``python -m ndpp``):
 
 .. code-block:: sh
 
-    ndpp ndpp.toml
+    ndpp <input_file.toml>
 
-The command takes these options:
+where ``<input_file.toml>`` is the path of the input file. The command takes these options:
 
 ``--check``
   Read and check the input against the nuclear data, print what would be
@@ -68,9 +91,8 @@ The command takes these options:
   Write to ``PATH``, overriding ``[output] path``.
 
 ``--list-groups``
-  Print the names of the group structures that ``groups`` accepts (the keys of
-  :data:`openmc.mgxs.GROUP_STRUCTURES`) with their numbers of groups, then
-  exit. No input file is needed.
+  Print the names of the predefined group structures that ``groups``
+  accepts, with their numbers of groups, then exit. No input file is needed.
 
 ``--help``
   Print a summary of the command and its options.
@@ -83,8 +105,8 @@ that do not stop the run, such as a requested temperature that a library does
 not have, are printed as ``ndpp: warning:`` lines. Where a name looks like a
 misspelling, the message suggests the name that was probably meant.
 
-The same checks are available from Python with :func:`ndpp.input.read_input`
-and :func:`ndpp.input.resolve_input`.
+The same checks are available from Python with :func:`ndpp.read_input` and
+:func:`ndpp.resolve_input`.
 
 ----------------------
 Top-Level Keys
@@ -97,10 +119,10 @@ Top-Level Keys
   *Default*: ``"neutron"``
 
 ``cross_sections``
-  Path of the OpenMC ``cross_sections.xml`` file that lists the libraries.
+  Path of the ``cross_sections.xml`` file that lists the libraries.
 
-  *Default*: ``openmc.config['cross_sections']``, which OpenMC sets from the
-  :envvar:`OPENMC_CROSS_SECTIONS` environment variable
+  *Default*: the path in the :envvar:`OPENMC_CROSS_SECTIONS` environment
+  variable
 
 ``libraries``
   The incident-neutron libraries to process: either a list of names as they
@@ -112,7 +134,7 @@ Top-Level Keys
 
 ``thermal``
   The thermal scattering (S(a,b)) libraries to process: a list of names (for
-  example ``["c_H_in_H2O"]``), or ``"all"``. If it is left out, no thermal
+  example ``["c_H_in_H2O", "c_Graphite"]``), or ``"all"``. If it is left out, no thermal
   libraries are processed. At least one of ``libraries`` and ``thermal`` is
   required.
 
@@ -121,9 +143,9 @@ Top-Level Keys
 ``temperatures``
   The temperatures to process, in K: a list of numbers or ``"all"`` for every
   temperature each library holds. Each requested temperature is matched to the
-  nearest temperature tabulated in the library, within
-  ``temperature_tolerance``. A requested temperature that a library does not
-  have is skipped for that library, with a warning; a library left with no
+  nearest temperature tabulated in the library. A requested temperature that
+  a library does not have within ``temperature_tolerance`` is skipped for that
+  library, with a warning; a library left with no
   temperatures is skipped, with a warning. Inelastic data do not depend on
   temperature and are written once per library; elastic scattering and fission
   data are written for each temperature.
@@ -134,13 +156,13 @@ Top-Level Keys
   The largest allowed difference, in K, between a requested temperature and the
   library temperature it is matched to.
 
-  *Default*: ``10.0``
+  *Default*: ``50.0``
 
 ``groups``
-  The outgoing energy group structure: either the name of a structure in
-  :data:`openmc.mgxs.GROUP_STRUCTURES` (see ``ndpp --list-groups``), such as
-  ``"CASMO-70"``, or a list of group edges in eV in increasing order, as OpenMC
-  uses them.
+  The outgoing energy group structure: either the name of a predefined
+  structure, such as ``"CASMO-70"`` (``ndpp --list-groups`` lists them all),
+  or a list of group edges in eV in increasing order, such as
+  ``[0.0, 0.625, 2.0e7]`` for two groups.
 
   *Required*
 
@@ -166,7 +188,7 @@ Top-Level Keys
 ----------------------
 
 These settings apply to every library in the run. Any of them can be changed
-for one library in a ``[library.<name>]`` table.
+for one library, as described in :ref:`usersguide_library_tables`.
 
 ``grid_tolerance``
   The relative tolerance used when building and thinning the incoming energy
@@ -186,18 +208,21 @@ for one library in a ``[library.<name>]`` table.
   uses it at all energies. Only used by neutron libraries.
 
   *Default*: 400, except infinity for nuclides lighter than a neutron
-  (H-1), as in OpenMC
+  (H-1)
 
 ``thermal_interpolation``
   How continuous S(a,b) inelastic data are used between the tabulated incoming
-  energies: ``"nearest"`` uses the nearest table, matching how OpenMC samples
-  them; ``"linear"`` interpolates linearly between tables (as the legacy
-  Fortran NDPP did). Only used by thermal libraries.
+  energies: ``"nearest"`` uses the table nearest in incoming energy, which is
+  how a Monte Carlo code samples these data; ``"linear"`` interpolates
+  linearly between the two tables on either side. Only used by thermal
+  libraries.
 
   *Default*: ``"nearest"``
 
 A setting that has no effect on a library (``freegas_cutoff`` on a thermal
 library, for example) is reported with a warning.
+
+.. _usersguide_library_tables:
 
 -----------------------------
 ``[library.<name>]`` Tables
@@ -233,8 +258,8 @@ one of those being processed.
 
   *Default*: ``"append"``
 
-Each library group in the output records the input it was made from, as a
-JSON string in its ``input`` attribute.
+Each library in the output records the input it was made from; see
+:ref:`usersguide_output`.
 
 ------------------
 ``[run]`` Table
@@ -247,9 +272,16 @@ JSON string in its ``input`` attribute.
   *Default*: ``"all"``
 
 ``verbosity``
-  How much progress is printed: 0 prints only warnings and errors, 1 prints a
-  summary and one line per library, 2 also prints each section of each
-  library.
+  How much progress is printed: 0 prints only warnings and errors; 1 prints a
+  summary of the run, then the name of each library as it starts and its wall
+  time when it is written; 2 also prints each step of each library as it
+  starts, with its wall time when it ends. A step is one kind of data, with
+  the reactions it includes, at one temperature, for example
+  ``Inelastic scattering (MT 16-17, 51-91)`` or
+  ``Elastic scattering (MT 2) at 294K``. The inelastic reactions are processed
+  together, in parallel, so they make up one step. Progress is written out as
+  soon as it is printed, so it also appears at once when the output is
+  redirected to a file (for example, with ``nohup``).
 
   *Default*: ``1``
 

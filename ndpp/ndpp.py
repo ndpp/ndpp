@@ -18,8 +18,10 @@ raises :class:`ndpp.tables.UnsupportedDataError`.
 """
 
 from collections.abc import MutableMapping
+from contextlib import contextmanager
 import os
 from numbers import Integral, Real
+import time
 
 import numpy as np
 import h5py
@@ -122,8 +124,7 @@ class Ndpp(object):
         How continuous S(a,b) inelastic data is treated between its tabulated
         incoming energies. Each table is integrated once; 'nearest' uses the
         nearest table, as OpenMC samples this data, and 'linear' interpolates
-        linearly between the bracketing tables (as the legacy Fortran NDPP
-        did). Defaults to 'nearest'.
+        linearly between the bracketing tables. Defaults to 'nearest'.
     minimum_relative_threshold : float, optional
         The minimum threshold for which outgoing data will be included in the
         output files. Defaults to 1.E-6.
@@ -133,7 +134,8 @@ class Ndpp(object):
         are not used to read data and `filepath` may be None.
     verbosity : int, optional
         Amount of progress output: 0 prints nothing, and 2 prints one line
-        per processed reaction section. Defaults to 1, which prints nothing
+        per processing step (one kind of data, with its reactions, at one
+        temperature) with its wall time. Defaults to 1, which prints nothing
         here (an :class:`ndpp.NdppLibrary` prints one line per library).
 
     Attributes
@@ -201,8 +203,7 @@ class Ndpp(object):
         How continuous S(a,b) inelastic data is treated between its tabulated
         incoming energies. Each table is integrated once; 'nearest' uses the
         nearest table, as OpenMC samples this data, and 'linear' interpolates
-        linearly between the bracketing tables (as the legacy Fortran NDPP
-        did).
+        linearly between the bracketing tables.
     minimum_relative_threshold : float
         The minimum threshold for which outgoing data will be included in the
         output files.
@@ -513,11 +514,33 @@ class Ndpp(object):
             cv.check_iterable_type('chi_energy', chi_energy, MutableMapping)
         self._chi_energy = chi_energy
 
-    def _report(self, message):
-        """Print a progress message about one reaction section, if
-        :attr:`verbosity` asks for it."""
-        if self.verbosity >= 2:
-            print(message, flush=True)
+    @contextmanager
+    def _step(self, description):
+        """Report one processing step (one kind of data at one temperature)
+        and its wall time, if :attr:`verbosity` asks for it.
+
+        The description is printed, and flushed so that it appears at once
+        even when output is redirected to a file, before the step starts;
+        the wall time is added to the same line when the step ends.
+
+        Parameters
+        ----------
+        description : str
+            What the step processes, e.g. 'Elastic scattering at 294K'
+
+        """
+        if self.verbosity < 2:
+            yield
+            return
+        print(f'  {description} ...', end='', flush=True)
+        start = time.perf_counter()
+        try:
+            yield
+        except BaseException:
+            # End the line so that the error starts on a line of its own
+            print(' failed', flush=True)
+            raise
+        print(f' {time.perf_counter() - start:.1f} s', flush=True)
 
     def process(self):
         """Compute the pre-processed data.
@@ -568,16 +591,14 @@ class Ndpp(object):
         # Only do the inelastic data if it is our 1st time through since
         # it is temperature independent
         if ikT == 0:
-            self._report('  Processing Inelastic Data')
             self._compute_inelastic(kT, strT)
 
         # Calculate the scattering data
-        self._report('  Processing Elastic Data at ' + strT)
-        self._compute_elastic(kT, strT)
+        with self._step(f'Elastic scattering (MT 2) at {strT}'):
+            self._compute_elastic(kT, strT)
 
         # Process the fission spectra data
         if self.fissionable:
-            self._report('  Processing Fission Data at ' + strT)
             self._compute_chi(kT, strT)
 
     def _compute_thermal(self, kT, strT):
@@ -595,22 +616,20 @@ class Ndpp(object):
 
         """
 
-        # Calculate the scattering data
-        self._report('  Processing Thermal Data at ' + strT)
-
         # Create our mu_bins (which we do not need if doing legendre)
         if self.scatter_format == 'legendre':
             mu_bins = None
         else:
             mu_bins = np.linspace(-1, 1, self.num_angle + 1, endpoint=True)
 
-        table, Ein_grid = self._thermal_table(kT, strT, mu_bins)
-        section = self._run_section(
-            _core.process_thermal, 'thermal scattering', table,
-            as_float64(Ein_grid),
-            self.tolerance, self.minimum_relative_threshold,
-            max(self.num_threads, 1),
-            self._core_settings(mu_bins, None, None, kT, 0.))
+        with self._step(f'Thermal scattering at {strT}'):
+            table, Ein_grid = self._thermal_table(kT, strT, mu_bins)
+            section = self._run_section(
+                _core.process_thermal, 'thermal scattering', table,
+                as_float64(Ein_grid),
+                self.tolerance, self.minimum_relative_threshold,
+                max(self.num_threads, 1),
+                self._core_settings(mu_bins, None, None, kT, 0.))
         self.elastic_energy[strT] = section[0]
         self.elastic[strT] = SparseScatters(_sparse_scatters(section))
 
@@ -993,14 +1012,18 @@ class Ndpp(object):
         if not grids:
             return
         offset = np.cumsum([0] + [len(x) for x in grids])
-        nu, plain = self._run_section(
-            _core.process_inelastic, 'inelastic scattering', tables,
-            np.array(job_group, dtype=np.int64),
-            np.array(job_reaction, dtype=np.int64), offset.astype(np.int64),
-            as_float64(np.concatenate(grids)),
-            self.tolerance, self.minimum_relative_threshold,
-            max(self.num_threads, 1),
-            self._core_settings(mu_bins, mus_grid, wgts, kT, 0.))
+        # The reactions are evaluated together, in parallel, and combined, so
+        # the step names them all
+        mts = _mt_list(rxn.mt for rxn in rxns)
+        with self._step(f'Inelastic scattering ({mts})'):
+            nu, plain = self._run_section(
+                _core.process_inelastic, 'inelastic scattering', tables,
+                np.array(job_group, dtype=np.int64),
+                np.array(job_reaction, dtype=np.int64),
+                offset.astype(np.int64), as_float64(np.concatenate(grids)),
+                self.tolerance, self.minimum_relative_threshold,
+                max(self.num_threads, 1),
+                self._core_settings(mu_bins, mus_grid, wgts, kT, 0.))
         if len(nu[0]) == 0:
             return
 
@@ -1069,15 +1092,17 @@ class Ndpp(object):
         # first partial fission reaction; all are the same)
         xs_grid = np.unique(np.clip(xs_funcs[0].x, self.group_edges[0],
                                     self.group_edges[-1]))
-        section = self._run_section(
-            _core.process_chi, 'fission spectrum', tables,
-            [tabulated1d(x) for x in xs_funcs], offset.astype(np.int64),
-            as_float64(np.concatenate(grids)),
-            as_float64(xs_grid),
-            self.tolerance, self.minimum_relative_threshold,
-            max(self.num_threads, 1),
-            self._core_settings(None, None, None, kT, self.freegas_cutoff,
-                                chi=True))
+        mts = _mt_list(rxn.mt for rxn in rxns)
+        with self._step(f'Fission spectra ({mts}) at {strT}'):
+            section = self._run_section(
+                _core.process_chi, 'fission spectrum', tables,
+                [tabulated1d(x) for x in xs_funcs], offset.astype(np.int64),
+                as_float64(np.concatenate(grids)),
+                as_float64(xs_grid),
+                self.tolerance, self.minimum_relative_threshold,
+                max(self.num_threads, 1),
+                self._core_settings(None, None, None, kT,
+                                    self.freegas_cutoff, chi=True))
 
         self.chi_energy[strT] = section[0]
         self.chi[strT] = SparseScatters(_sparse_scatters(section))
@@ -1242,6 +1267,38 @@ class Ndpp(object):
             self.nu_inelastic = _unsparsify(nu_g_min, nu_g_max,
                                             nu_inelastic_flat,
                                             (self.num_groups, self.num_angle))
+
+
+def _mt_list(mts):
+    """Compact description of a set of reaction MT numbers, for progress
+    output, e.g. 'MT 16, 17, 51-91'.
+
+    Parameters
+    ----------
+    mts : Iterable of int
+        MT numbers
+
+    Returns
+    -------
+    str
+        The sorted MT numbers, with runs of consecutive numbers written as
+        ranges
+
+    """
+    mts = sorted(set(mts))
+    parts = []
+    i = 0
+    while i < len(mts):
+        # Extend j to the end of the run of consecutive numbers starting at i
+        j = i
+        while j + 1 < len(mts) and mts[j + 1] == mts[j] + 1:
+            j += 1
+        if j > i:
+            parts.append(f'{mts[i]}-{mts[j]}')
+        else:
+            parts.append(str(mts[i]))
+        i = j + 1
+    return 'MT ' + ', '.join(parts)
 
 
 def _sparse_scatters(section):
