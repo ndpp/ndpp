@@ -2,25 +2,23 @@
 The NDPP Continuous Energy Data Pre-Processing Code
 ===================================================
 
-NDPP [Nuclear Data PreProcessor] is a continuous-energy neutron data
-preprocessing code which converts continuous-energy ACE data to
-information that is more readily tallied by a Monte Carlo solver for the
-generation of multi-group cross-sections. Specifically, it integrates the
-outgoing energy and angular distributions of a reaction to produce a format
-(Legendre moments or tabular data) and energy group structure defined by the
-user.  NDPP utilizes code written for the OpenMC Monte Carlo neutron
-transport code.
+NDPP (the Nuclear Data Pre-Processor) pre-processes continuous-energy nuclear
+data so that a Monte Carlo transport code can tally multi-group cross sections
+with outgoing energy and angle dependence, such as scattering moment matrices
+and fission spectra, with far less statistical noise. For each incoming
+energy, NDPP integrates a library's secondary energy and angle distributions
+over the outgoing energy groups, as Legendre moments or cosine histograms, in
+the group structure the user chooses. The Monte Carlo code then looks these
+results up at each collision instead of tallying the outgoing neutron.
 
-NDPP is developed by the Adam Nelson and contributors.  For
-more information, feel free to contact the lead developer, `Adam Nelson`_.
+NDPP reads nuclear data libraries in OpenMC's HDF5 format, through the
+`OpenMC`_ Python API, and writes its results to an HDF5 file. Its numerical
+core is written in C++ and parallelized with OpenMP.
 
-The development of OpenMC is led by the `Computational Reactor Physics Group`_
-at the `Massachusetts Institute of Technology`_.
+NDPP is developed by `Adam Nelson`_ and contributors.
 
-.. _University of Michigan: http://www-ners.engin.umich.edu
+.. _OpenMC: https://docs.openmc.org
 .. _Adam Nelson: mailto:nelsonag@umich.edu
-.. _Computational Reactor Physics Group: http://crpg.mit.edu
-.. _Massachusetts Institute of Technology: http://web.mit.edu
 
 .. toctree::
     :maxdepth: 1

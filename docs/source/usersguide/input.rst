@@ -178,7 +178,7 @@ Top-Level Keys
   *Default*: ``"legendre"``
 
 ``order``
-  The Legendre order (0 to 31) for ``"legendre"``, or the number of bins
+  The Legendre order (0 to 10) for ``"legendre"``, or the number of bins
   (1 to 32) for ``"histogram"``.
 
   *Default*: ``5``
