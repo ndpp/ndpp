@@ -355,7 +355,79 @@ The largest difference between NDPP and the reference, relative to the total
 of the result, over the incoming energies compared in
 ``tests/test_library.py``:
 
-OBSERVED_TABLE
+.. list-table::
+    :header-rows: 1
+    :widths: 40 20 20 20
+
+    * - Comparison
+      - Legendre (P3)
+      - Histogram (8 bins)
+      - Tolerance
+    * - ``Syn_elastic``, target at rest
+      - :math:`1 \times 10^{-15}`
+      - :math:`1 \times 10^{-16}`
+      - :math:`10^{-9}`
+    * - ``Syn_elastic``, free gas
+      - :math:`1.0 \times 10^{-8}`
+      - (not compared)
+      - :math:`10^{-6}`
+    * - ``Syn_level``
+      - :math:`7 \times 10^{-13}`
+      - :math:`3 \times 10^{-16}`
+      - :math:`10^{-9}`
+    * - ``Syn_continuum_lab``
+      - :math:`9 \times 10^{-17}`
+      - :math:`2 \times 10^{-17}`
+      - :math:`10^{-9}`
+    * - ``Syn_continuum_cm``
+      - :math:`4 \times 10^{-15}`
+      - :math:`3 \times 10^{-15}`
+      - :math:`10^{-9}`
+    * - ``Syn_kalbach``
+      - :math:`1 \times 10^{-15}`
+      - :math:`2 \times 10^{-16}`
+      - :math:`10^{-9}`
+    * - ``Syn_correlated_lab``
+      - :math:`3 \times 10^{-16}`
+      - :math:`3 \times 10^{-17}`
+      - :math:`10^{-9}`
+    * - ``Syn_correlated_cm``
+      - :math:`7 \times 10^{-14}`
+      - :math:`1 \times 10^{-15}`
+      - :math:`10^{-9}`
+    * - ``Syn_nbody``
+      - :math:`1.3 \times 10^{-12}`
+      - :math:`3 \times 10^{-16}`
+      - :math:`10^{-9}`
+    * - ``Syn_evaporation``
+      - :math:`1.1 \times 10^{-6}`
+      - :math:`1.1 \times 10^{-7}`
+      - :math:`2 \times 10^{-5}`
+    * - ``Syn_fission`` (prompt, delayed, total)
+      - :math:`1.5 \times 10^{-6}`
+      - (not compared)
+      - :math:`2 \times 10^{-5}`
+    * - ``c_Syn_coherent``
+      - :math:`1 \times 10^{-16}`
+      - :math:`6 \times 10^{-17}`
+      - :math:`10^{-9}`
+    * - ``c_Syn_incoherent``
+      - :math:`4 \times 10^{-15}`
+      - :math:`8 \times 10^{-16}`
+      - :math:`10^{-9}`
+    * - ``c_Syn_continuous``
+      - :math:`1 \times 10^{-16}`
+      - :math:`6 \times 10^{-17}`
+      - :math:`10^{-9}`
+
+Every comparison with a quadrature reference agrees to within a few
+:math:`10^{-12}`, most to round-off: NDPP's integrals are exact for these
+tables, and the remaining differences are the references' own quadrature
+error. The free-gas kernel and the analytic spectra agree to their
+documented convergence tolerances, with margins of 100 and 10. The
+tolerances in the tests are kept well above the observed differences so that
+the tests do not fail on another compiler or math library, but far below any
+error that would matter in a transport calculation.
 
 Defects Found by These Tests
 ++++++++++++++++++++++++++++
@@ -434,7 +506,81 @@ Python package (pytest-cov)::
 
     tools/coverage.sh coverage/
 
-COVERAGE_TABLE
+The current coverage, measured with GCC 13 and Python 3.13 over the whole
+suite (21 C++ and 288 Python tests, about 20 minutes instrumented):
+
+.. list-table::
+    :header-rows: 1
+    :widths: 35 15 50
+
+    * - C++ file
+      - Lines
+      - What is not run
+    * - ``ndpp/core/special.hpp``, ``twobody_tar.hpp``
+      - 100%
+      -
+    * - ``combine.hpp``, ``reaction.hpp``
+      - 98-99%
+      - Error returns for data the Python layer rejects first
+    * - ``energyangle.hpp``, ``thermal.hpp``, ``unitbase.hpp``,
+        ``tables.hpp``
+      - 93-96%
+      - Defensive checks (empty tables, zero-width intervals), branches
+        for laws no test library combines
+    * - ``optimize.hpp``, ``interp.hpp``
+      - 87-90%
+      - Error and fallback branches of the root finder and minimizer;
+        interpolation laws the kernels do not use for cosines
+    * - ``freegas_sab.hpp``
+      - 81%
+      - The free-gas kernel with tabulated (non-linear) center-of-mass
+        cosine tables between some breakpoints
+    * - ``bindings.cpp``
+      - 75%
+      - Argument validation errors raised to Python, and template
+        instances of the evaluation helpers that no test calls
+    * - ``distributions.hpp``
+      - 64%
+      - N-body phase space in the laboratory frame, which no evaluated data
+        use (ENDF-6 defines it in the center-of-mass frame)
+    * - **Total C++**
+      - **88%** (3408 of 3860)
+      -
+
+.. list-table::
+    :header-rows: 1
+    :widths: 35 15 50
+
+    * - Python module
+      - Statements
+      - What is not run
+    * - ``input.py``, ``cli.py``, ``ndpp.py``
+      - 96-97%
+      - Rare error messages
+    * - ``tables.py``, ``thermal.py``, ``freegas_sab.py``
+      - 88-90%
+      - Rejection of data types that no test library holds
+    * - ``distributions.py``
+      - 80%
+      - Densities of discrete distributions, uniform cosine distributions
+        and the errors for unsupported types, which no test data contain
+    * - ``ndpplibrary.py``
+      - 80%
+      - Reading an existing NDPP output file back into Python
+        (``NdppLibrary.from_hdf5``)
+    * - ``sparsescatter.py``
+      - 64%
+      - Arithmetic and indexing operators of the sparse containers, used
+        only interactively
+    * - **Total Python**
+      - **89%** (1958 of 2199)
+      -
+
+The gaps are error handling, data forms that real evaluations do not use,
+and the Python conveniences for working with results after a run. Reading
+NDPP output back with ``NdppLibrary.from_hdf5`` and the sparse-matrix
+operators should gain tests when the transport code that consumes NDPP data
+is written. The HTML reports show each line that is not run.
 
 ------------------
 Running the Tests
