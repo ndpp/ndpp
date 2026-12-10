@@ -26,6 +26,7 @@ NDPP is developed by `Adam Nelson`_ and contributors.
     quickinstall
     usersguide/index
     methods/index
+    verification
     releasenotes/index
     publications
     license
