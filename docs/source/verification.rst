@@ -506,8 +506,9 @@ Python package (pytest-cov)::
 
     tools/coverage.sh coverage/
 
-The current coverage, measured with GCC 13 and Python 3.13 over the whole
-suite (21 C++ and 288 Python tests, about 20 minutes instrumented):
+The current coverage, measured in the ``coverage`` CI job (GCC 13, Python
+3.13, unoptimized instrumented build, one thread) over the whole suite (21 C++
+and 288 Python tests, about 50 minutes):
 
 .. list-table::
     :header-rows: 1
@@ -517,34 +518,35 @@ suite (21 C++ and 288 Python tests, about 20 minutes instrumented):
       - Lines
       - What is not run
     * - ``ndpp/core/special.hpp``, ``twobody_tar.hpp``
-      - 100%
+      - 99-100%
       -
-    * - ``combine.hpp``, ``reaction.hpp``
-      - 98-99%
-      - Error returns for data the Python layer rejects first
-    * - ``energyangle.hpp``, ``thermal.hpp``, ``unitbase.hpp``,
-        ``tables.hpp``
-      - 93-96%
-      - Defensive checks (empty tables, zero-width intervals), branches
-        for laws no test library combines
-    * - ``optimize.hpp``, ``interp.hpp``
-      - 87-90%
-      - Error and fallback branches of the root finder and minimizer;
-        interpolation laws the kernels do not use for cosines
-    * - ``freegas_sab.hpp``
-      - 81%
-      - The free-gas kernel with tabulated (non-linear) center-of-mass
-        cosine tables between some breakpoints
+    * - ``combine.hpp``, ``thermal.hpp``, ``freegas_sab.hpp``,
+        ``energyangle.hpp``
+      - 94-96%
+      - Error returns for data the Python layer rejects first, defensive
+        checks (empty tables, zero-width intervals)
+    * - ``reaction.hpp``, ``tables.hpp``, ``unitbase.hpp``
+      - 91-93%
+      - Error returns, and branches for laws no test library combines
+    * - ``interp.hpp``
+      - 87%
+      - Logarithmic interpolation laws in the cosine and outgoing energy
+        routines, which the test data do not use there
     * - ``bindings.cpp``
       - 75%
       - Argument validation errors raised to Python, and template
         instances of the evaluation helpers that no test calls
-    * - ``distributions.hpp``
-      - 64%
-      - N-body phase space in the laboratory frame, which no evaluated data
-        use (ENDF-6 defines it in the center-of-mass frame)
+    * - ``optimize.hpp``
+      - 68%
+      - Error and fallback branches of the root finder and minimizer, and
+        template instances for objectives no kernel uses
+    * - ``distributions.hpp``, ``common.hpp``
+      - 40-64%
+      - N-body phase space in the laboratory frame, and the fixed Simpson
+        rule it uses, which no evaluated data need (ENDF-6 defines N-body
+        phase space in the center-of-mass frame)
     * - **Total C++**
-      - **88%** (3408 of 3860)
+      - **86%** (3623 of 4187)
       -
 
 .. list-table::
