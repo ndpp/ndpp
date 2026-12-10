@@ -54,6 +54,14 @@ The outgoing energy increases linearly with :math:`\mu_{cm}`, from
 limited to :math:`[-1, 1]`. Groups whose range lies entirely outside
 :math:`[-1, 1]` receive nothing.
 
+Just above the threshold of a discrete level, :math:`R < 1`: the center of
+mass moves faster than the neutron within it, and every outgoing neutron
+moves forward. The laboratory cosine :eq:`two-body-kinematics` then falls
+from 1 at :math:`\mu_{cm} = -1` to its minimum :math:`\sqrt{1 - R^2}` at
+:math:`\mu_{cm} = -R` and rises back to 1 at :math:`\mu_{cm} = 1`, so it is
+not monotonic in :math:`\mu_{cm}`. The formula holds as it is; the
+integration below allows for the non-monotonic mapping.
+
 ---------------------
 Group Integrals
 ---------------------
@@ -69,9 +77,10 @@ integral over :math:`\mu_{cm}`. The Legendre moments of group :math:`g` are
     P_l\big(\mu(\mu_{cm})\big) \, d\mu_{cm},
 
 which NDPP evaluates with a 20-point Gauss-Legendre rule on the range of
-each group. Since :math:`p(\mu_{cm})` is a smooth function or a table with
-modest structure, and :math:`\mu(\mu_{cm})` is smooth for :math:`R > 1`,
-the rule is accurate on the narrow range that each group spans.
+each group. The mapping :math:`\mu(\mu_{cm})` is smooth for every :math:`R \ne 1`
+(its denominator is at least :math:`(R - 1)^2`), and :math:`p(\mu_{cm})` is a
+smooth function or a table with modest structure, so the rule is accurate on
+the range that each group spans.
 
 For the histogram representation, the probability of cosine bin :math:`k`
 in group :math:`g` is the integral of :math:`p(\mu_{cm})` over the part of
