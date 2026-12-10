@@ -4,10 +4,9 @@
 User's Guide
 ============
 
-Welcome to the NDPP User's Guide!  This tutorial will guide you through the
-essential aspects of using NDPP to convert continuous-energy data in to a 
-form which can be readily tallied in a Monte Carlo neutron transport code with a 
-significantly enhanced Figure-of-Merit.
+Welcome to the NDPP User's Guide! It covers installing NDPP, writing its input
+file, running it, the format of its output, using it from Python, and solving
+common problems.
 
 .. toctree::
     :numbered:
@@ -15,5 +14,6 @@ significantly enhanced Figure-of-Merit.
 
     install
     input
+    output
     utilities
     troubleshoot

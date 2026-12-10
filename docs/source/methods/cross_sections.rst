@@ -4,28 +4,29 @@
 Cross Section Representation
 ============================
 
-The data governing the interaction of neutrons with various nuclei are
-represented using the ACE format which is used by OpenMC_, MCNP_, and Serpent_. 
-ACE-format data can be generated from `ENDF data`_ with the NJOY_ nuclear 
-data processing system. The use of a standard cross section format allows for a
-direct comparison of OpenMC with other codes since the same cross section
-libraries can be used.
+NDPP reads continuous-energy nuclear data in the HDF5 format of OpenMC_,
+through OpenMC's Python API (:mod:`openmc.data`). These libraries are made from
+evaluated nuclear data files, such as `ENDF/B`_, with the NJOY_ nuclear data
+processing system, either directly or by converting ACE files; ready-made
+libraries for several evaluations are distributed by the OpenMC project.
 
-The ACE format contains continuous-energy cross sections for the following types
-of reactions: elastic scattering, fission (or first-chance fission,
-second-chance fission, etc.), inelastic scattering, :math:`(n,xn)`,
-:math:`(n,\gamma)`, and various other absorption reactions. For those reactions
-with one or more neutrons in the exit channel, secondary angle and energy
-distributions may be provided. In addition, fissionable nuclides have total,
-prompt, and/or delayed :math:`\nu` as a function of energy and neutron precursor
-distributions. Many nuclides also have probability tables to be used for
-accurate treatment of self-shielding in the unresolved resonance range. For
-bound scatterers, separate tables with :math:`S(\alpha,\beta,T)` scattering law
-data can be used.
+A neutron library contains continuous-energy cross sections for elastic
+scattering, fission (or first-chance fission, second-chance fission, etc.),
+inelastic scattering, :math:`(n,xn)`, :math:`(n,\gamma)`, and other
+reactions, at one or more temperatures. Reactions with neutrons in the exit
+channel carry secondary angle and energy distributions in the forms of the
+ENDF format (two-body angular distributions, continuous tabular, Kalbach-Mann,
+correlated energy-angle, N-body phase space, Maxwell, evaporation and Watt
+spectra, and others), and fissionable nuclides also carry prompt and delayed
+neutron yields and delayed neutron precursor data. Thermal scattering
+libraries carry the :math:`S(\alpha,\beta,T)` scattering law of bound
+scatterers as coherent and incoherent elastic and incoherent inelastic
+scattering data.
 
+NDPP uses the secondary distributions, yields and cross sections of the
+scattering and fission reactions; it does not use absorption reactions,
+photon production or the unresolved resonance probability tables.
 
-.. _OpenMC: http://mit-crpg.github.io/openmc/
-.. _MCNP: http://mcnp.lanl.gov
-.. _Serpent: http://montecarlo.vtt.fi
-.. _NJOY: http://t2.lanl.gov/codes.shtml
-.. _ENDF data: http://www.nndc.bnl.gov/endf
+.. _OpenMC: https://docs.openmc.org
+.. _NJOY: https://www.njoy21.io
+.. _ENDF/B: https://www.nndc.bnl.gov/endf/

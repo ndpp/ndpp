@@ -1,226 +1,288 @@
 .. _usersguide_input:
 
-=======================
-Writing XML Input Files
-=======================
+========================
+Writing the Input File
+========================
 
-The input files for NDPP are a set of XML_ files. XML, which stands for
-eXtensible Markup Language, is a simple format that allows data to be exchanged
-efficiently between different programs and interfaces.
+An NDPP run is described by one input file written in TOML_. The file can have
+any name; ``ndpp.toml`` is used in the examples here.
+
+NDPP processes the HDF5 nuclear data libraries listed in a
+``cross_sections.xml`` file in OpenMC's format. One run processes libraries for
+one incident particle and writes them to one HDF5 file, which holds one group
+structure. Processing a second group structure, or another particle, is a
+second run with its own output file, so a change to one never forces the other
+to be redone.
+
+-----------
+TOML Basics
+-----------
+
+TOML is a small, readable configuration format. The parts of it that NDPP
+input uses are:
+
+* ``key = value`` lines, one setting per line.
+* Strings, which must be in double quotes: ``groups = "CASMO-70"``. A word
+  without quotes is an error.
+* Numbers, which are written without quotes: ``order = 3``,
+  ``grid_tolerance = 1e-3``, ``temperatures = [294.0]``. ``inf`` is infinity.
+* Lists, which are in square brackets with their entries separated by commas:
+  ``libraries = ["H1", "O16"]``. A list can span several lines.
+* Tables, which start with a header in square brackets, such as
+  ``[settings]``, on a line of its own. Every key after a header belongs to
+  that table, until the next header, so the top-level keys must come before
+  the first table.
+* Comments, which start with ``#`` and run to the end of the line.
+
+The `TOML website`_ has a short introduction to the whole format.
+
+.. _TOML website: https://toml.io/en/
+
+---------------
+A Short Example
+---------------
+
+.. code-block:: toml
+
+    cross_sections = "~/xs/endfb71/cross_sections.xml"
+    libraries = ["H1", "O16", "U235"]
+    thermal = ["c_H_in_H2O"]
+    temperatures = [294.0, 600.0]
+    groups = "CASMO-70"
+
+    [scatter]
+    format = "legendre"
+    order = 3
+
+    [settings]
+    grid_tolerance = 1e-3
+
+    [library.H1]
+    grid_tolerance = 1e-4
+
+    [output]
+    path = "ndpp_casmo70.h5"
+
+Only ``groups`` and the libraries (``libraries``, ``thermal`` or both) are
+required; everything else has a default.
+Relative paths are taken relative to the folder that holds the input file, and
+``~`` and environment variables such as ``$HOME`` are expanded.
 
 -----------------
-Overview of Files
+Running the Input
 -----------------
 
-To provide the input parameters for NDPP, there are two input files required\:
-``ndpp.xml``, and a ``cross_sections`` file.  The ``ndpp.xml`` file provides NDPP with
-the options the user wishes to use when processing a set of nuclides.  This
-file must be named ``ndpp.xml``.  The set of nuclides to be pre-processed is
-provided in the ``cross_sections`` file, which can be named however the user wishes,
-but typically is named ``cross_sections.xml``.
-This file is very similar to the ``cross_sections.xml`` file used by OpenMC_,
-and the OpenMC_ ``cross_sections.xml`` file can be read directly by NDPP as a good
-starting point. If an explicit ``cross_sections.xml`` file is not provided
-(and the path and filename provided in ``ndpp.xml``), then the default
-``cross_sections`` file referenced by the :envvar:`CROSS_SECTIONS` environment
-variable will be used.  For most cases this means that the user's entire
-cross-section library (in the default ``cross_sections.xml`` file) will be
-processed, unless a reduced set is provided with a local ``cross_sections`` file.
+NDPP is run with the ``ndpp`` command (or ``python -m ndpp``):
 
-.. _NDPP:
+.. code-block:: sh
 
---------------------------------------
-NDPP Options Specification -- ndpp.xml
---------------------------------------
+    ndpp <input_file.toml>
 
-All calculational parameters and desired output options are specified in
-the ``ndpp.xml`` file.  In the following discussion, if a default value is listed for a
-parameter, then that is the value which NDPP will use if the parameter is not
-provided in the input file.
+where ``<input_file.toml>`` is the path of the input file. The command takes these options:
 
-``<scatt_type>`` Element
-------------------------
+``--check``
+  Read and check the input against the nuclear data, print what would be
+  processed, and stop without processing anything.
 
-The ``<scatt_type>`` element has no attributes and has an accepted
-value of "tabular" or "legendre". If set to "tabular", the incoming
-energy-to-group scattering distributions will be output in a tabular format
-with the number of bins defined by the ``<scatt_order>`` element.  If this
-element is set to "legendre", the Legendre moments of the angular distribution
-will be output with the scattering order defined in the ``<scatt_order>`` element.
+``--threads N``
+  Use ``N`` threads, overriding ``[run] threads``.
 
-  *Default*: ``legendre``
+``--output PATH``
+  Write to ``PATH``, overriding ``[output] path``.
 
-  *NOTE*: The ``tabular`` format has not yet been implemented in NDPP
+``--list-groups``
+  Print the names of the predefined group structures that ``groups``
+  accepts, with their numbers of groups, then exit. No input file is needed.
 
-``<scatt_order>`` Element
--------------------------
+``--help``
+  Print a summary of the command and its options.
 
-The ``<scatt_order>`` element has no attributes and contains a single integer.
-As discussed in the ``<scatt_type>`` section, the ``<scatt_order>`` element
-provides either the number of tabular bins or the scattering order to NDPP,
-depending on the value of ``<scatt_type>``.
+Before processing starts, NDPP checks the whole input and the nuclear data it
+names, and reports every problem it finds at once, so that a typo is found in
+seconds rather than after hours of processing. Problems that stop the run are
+printed as ``ndpp: error:`` lines, and the command exits with status 2. Problems
+that do not stop the run, such as a requested temperature that a library does
+not have, are printed as ``ndpp: warning:`` lines. Where a name looks like a
+misspelling, the message suggests the name that was probably meant.
+
+The same checks are available from Python with :func:`ndpp.read_input` and
+:func:`ndpp.resolve_input`.
+
+----------------------
+Top-Level Keys
+----------------------
+
+``particle``
+  The incident particle of every library in the run. Only ``"neutron"`` is
+  supported now.
+
+  *Default*: ``"neutron"``
+
+``cross_sections``
+  Path of the ``cross_sections.xml`` file that lists the libraries.
+
+  *Default*: the path in the :envvar:`OPENMC_CROSS_SECTIONS` environment
+  variable
+
+``libraries``
+  The incident-neutron libraries to process: either a list of names as they
+  appear in ``cross_sections.xml`` (for example ``["H1", "U235"]``), or
+  ``"all"`` for every neutron library in the file. If it is left out, no
+  neutron libraries are processed.
+
+  *Default*: none
+
+``thermal``
+  The thermal scattering (S(a,b)) libraries to process: a list of names (for
+  example ``["c_H_in_H2O", "c_Graphite"]``), or ``"all"``. If it is left out, no thermal
+  libraries are processed. At least one of ``libraries`` and ``thermal`` is
+  required.
+
+  *Default*: none
+
+``temperatures``
+  The temperatures to process, in K: a list of numbers or ``"all"`` for every
+  temperature each library holds. Each requested temperature is matched to the
+  nearest temperature tabulated in the library. A requested temperature that
+  a library does not have within ``temperature_tolerance`` is skipped for that
+  library, with a warning; a library left with no
+  temperatures is skipped, with a warning. Inelastic data do not depend on
+  temperature and are written once per library; elastic scattering and fission
+  data are written for each temperature.
+
+  *Default*: ``"all"``
+
+``temperature_tolerance``
+  The largest allowed difference, in K, between a requested temperature and the
+  library temperature it is matched to.
+
+  *Default*: ``50.0``
+
+``groups``
+  The outgoing energy group structure: either the name of a predefined
+  structure, such as ``"CASMO-70"`` (``ndpp --list-groups`` lists them all),
+  or a list of group edges in eV in increasing order, such as
+  ``[0.0, 0.625, 2.0e7]`` for two groups.
+
+  *Required*
+
+----------------------
+``[scatter]`` Table
+----------------------
+
+``format``
+  How the angular distribution of scattering is represented:
+  ``"legendre"`` for Legendre moments, or ``"histogram"`` for equal-width
+  bins in the scattering cosine.
+
+  *Default*: ``"legendre"``
+
+``order``
+  The Legendre order (0 to 10) for ``"legendre"``, or the number of bins
+  (1 to 32) for ``"histogram"``.
 
   *Default*: ``5``
 
-``<nuscatter>`` Element
-------------------------
+----------------------
+``[settings]`` Table
+----------------------
 
-The ``<nuscatter>`` element has no attributes and has an accepted value of
-"true" or "false". If set to "true", then the library produced by NDPP will
-contain a dataset representing the total production of neutrons due to scatter
-(that is, :math:`\frac{\nu\sigma_{s,l,E'\rightarrow g}\left(E'\right)}{\sigma_s\left(E'\right)}`).
-This data will be included in addition to the standard scattering data
-(:math:`\frac{\sigma_{s,l,E'\rightarrow g}\left(E'\right)}{\sigma_s\left(E'\right)}`).
-If "false", then the scattering production of neutrons will not be included.
+These settings apply to every library in the run. Any of them can be changed
+for one library, as described in :ref:`usersguide_library_tables`.
 
-  *Default*: ``True``
+``grid_tolerance``
+  The relative tolerance used when building and thinning the incoming energy
+  grid. Must be greater than 0 and at most 1.
 
-``<mu_bins>`` Element
----------------------
+  *Default*: ``1e-3``
 
-The ``<mu_bins>`` element has no attributes and contains a single integer.  This
-value represents the number of angular points used when converting the ACE-
-format angular distributions to an intermediate tabular representation.  This
-intermediate representation is the data which is numerically integrated by NDPP, and
-therefore increasing the number of points increases the accuracy of the results,
-however, it comes at a cost of an increase in NDPP memory usage and
-computational cost.  This parameter does not affect NDPP processing of thermal
-scattering tables.  This parameter has no impact on the runtime memory or
-computational costs of the target Monte Carlo code.
+``minimum_relative_threshold``
+  Group-to-group values below this fraction of the largest value at an
+  incoming energy are not stored. Must be from 0 to 1.
 
-  *Default*: ``2001``
+  *Default*: ``1e-6``
 
-.. _freegas_cutoff:
+``freegas_cutoff``
+  The energy, as a multiple of kT, below which the free gas target motion
+  treatment is used for elastic scattering. ``inf`` (written ``inf`` in TOML)
+  uses it at all energies. Only used by neutron libraries.
 
-``<freegas_cutoff>`` Element
-----------------------------
+  *Default*: 400, except infinity for nuclides lighter than a neutron
+  (H-1)
 
-The ``<freegas_cutoff>`` element has no attributes and accepts a double-precision
-number.  This number represents the maximum incoming energy (divided by each
-library's value of kT) at which the free gas treatment is disabled.  For example, if
-a value of ``800.0`` is entered for a library with a kT value of ``2.53E-8 MeV``, then
-the free gas treatment will be disabled at ``800.0 * 2.53E-8 MeV``,
-or ``2.024E-5 MeV``. If the free gas treatment is desired over the entire energy range
-for all nuclides/temperatures to be evaluated, a value of ``-1`` can be provided for
-this element. To disable the free gas treatment, a value of ``0.0`` can be entered.
-This cutoff value applies to all nuclides in the ``cross_sections.xml`` file, but can
-be overridden on a per-nuclide basis in the ``cross_sections.xml`` file.  This
-parameter does not affect NDPP processing of thermal scattering tables.
+``thermal_interpolation``
+  How continuous S(a,b) inelastic data are used between the tabulated incoming
+  energies: ``"nearest"`` uses the table nearest in incoming energy, which is
+  how a Monte Carlo code samples these data; ``"linear"`` interpolates
+  linearly between the two tables on either side. Only used by thermal
+  libraries.
 
-  *Default*: ``400.0``
+  *Default*: ``"nearest"``
 
-.. _cross_sections:
+A setting that has no effect on a library (``freegas_cutoff`` on a thermal
+library, for example) is reported with a warning.
 
-``<cross_sections>`` Element
-----------------------------
+.. _usersguide_library_tables:
 
-The ``<cross_sections>`` element has no attributes and simply indicates the path
-to an XML cross section listing file (usually named ``cross_sections.xml``).
+-----------------------------
+``[library.<name>]`` Tables
+-----------------------------
 
-  *Default*: The :envvar:`CROSS_SECTIONS` environment variable will be used to
-  find the path to the XML cross section listing.
+A ``[library.<name>]`` table changes settings for the library ``<name>``
+alone. It accepts every ``[settings]`` key, and ``temperatures``, which
+replaces the top-level ``temperatures`` for that library. The library must be
+one of those being processed.
 
-``<energy_bins>`` Element
--------------------------
+.. code-block:: toml
 
-The ``<energy_bins>`` element provides the energy group structure to NDPP.
-``<energy_bins>`` simply contains a list (in increasing order) of
-bounding energies for a number of groups. The list must be in increasing order
-to avoid errors during the execution of NDPP. For example, if this element is
-specified as ``<energy_bins> 0.0 1.0 20.0 </energy_bins>``, then two energy
-groups will be created, one with energies between 0 and 1 MeV and the other with
-energies between 1 and 20 MeV.
+    [library.c_H_in_H2O]
+    temperatures = [293.6]
+    thermal_interpolation = "linear"
 
-``<integrate_chi>`` Element
----------------------------
+--------------------
+``[output]`` Table
+--------------------
 
-The ``<integrate_chi>`` element has no attributes and has an accepted value of
-"true" or "false". If set to "true", all fissionable nuclides will have their
-fission neutron spectrum (:math:`\chi\left(E\right)`) integrated over the
-provided energy group structure and written to the output files.
-If "false", then the :math:`\chi\left(E\right)` integration will not be performed.
+``path``
+  Path of the HDF5 file to write.
 
-  *Default*: ``True``
+  *Default*: ``"ndpp_lib.h5"``
 
-``<thinning_tol>`` Element
---------------------------
+``mode``
+  What to do if the file already exists. ``"append"`` adds the libraries the
+  file does not already hold and leaves the rest untouched, so a run that was
+  stopped can be restarted; the file must have been written with the same
+  group structure, scattering format and order, and settings, otherwise the
+  run stops with an error. ``"overwrite"`` replaces the file. ``"new"`` stops
+  with an error if the file exists.
 
-The ``<thinning_tol>`` element has no attributes and accepts a single
-floating-point number representing the percent tolerance for thinning the
-incoming energy grid of the pre-processed data. The thinning algorithm applied
-essentially discards incoming energy grid points which provide the same
-result to within the error of the provided thinning tolerance when the
-neighboring points are interpolated across. The larger the provided value is the
-smaller the memory footprint of the resultant data library, but with decreased
-accuracy.
+  *Default*: ``"append"``
 
-  *Default*: ``0.0``
+Each library in the output records the input it was made from; see
+:ref:`usersguide_output`.
 
-``<print_tol>`` Element
------------------------
+------------------
+``[run]`` Table
+------------------
 
-The ``<print_tol>`` element has no attributes and accepts a single
-floating-point number.  This element is used to set the minimum value of
-group-to-group transfers that will be printed.  Increasing this value
-decreases the output file size but can reduce accuracy of the resultant
-preprocessed data library.
+``threads``
+  The number of threads to use: a positive integer, or ``"all"`` for every
+  available processor.
 
-  *Default*: ``1.0E-8`` (1.0E-6%)
+  *Default*: ``"all"``
 
-``<output_format>`` Element
----------------------------
+``verbosity``
+  How much progress is printed: 0 prints only warnings and errors; 1 prints a
+  summary of the run, then the name of each library as it starts and its wall
+  time when it is written; 2 also prints each step of each library as it
+  starts, with its wall time when it ends. A step is one kind of data, with
+  the reactions it includes, at one temperature, for example
+  ``Inelastic scattering (MT 16-17, 51-91)`` or
+  ``Elastic scattering (MT 2) at 294K``. The inelastic reactions are processed
+  together, in parallel, so they make up one step. Progress is written out as
+  soon as it is printed, so it also appears at once when the output is
+  redirected to a file (for example, with ``nohup``).
 
-The ``<output_format>`` element determines what format the preprocessed data
-libraries should use.  This element accepts a string.
-Valid options are "ascii", "binary", "hdf5", and "human".  If "ascii" is
-specified, an output library will be written for each entry in the
-`cross_sections.xml` file which contains the requested data in ASCII text.
-If "binary" is specified, the same will be written, but in a
-machine-readable binary format.  These first two are similar to the Type 1 and
-Type 2 ACE formats, respectively.  If "hdf5" is specified, a single binary HDF5
-file will be created which contains the data for all the `cross_sections.xml`
-file entries. If "human" is specified, then a more verbose form of the "ascii"
-format will be written which is useful for manual inspection of results.
+  *Default*: ``1``
 
-  *Default*: ``ascii``
-
-``<threads>`` Element
----------------------
-
-The ``<threads>`` element has no attributes and contains a single integer.  This
-value is the number of OpenMP threads to use.  This element has no effect when
-NDPP is not compiled with OpenMP support.
-
-  *Default*: Use all available threads (or one, if NDPP was not compiled with
-  OpenMP support).
-
----------------------------------------------------------
-Cross-Section Library Specification -- cross_sections.xml
----------------------------------------------------------
-
-The ``cross_sections.xml`` file uses a very similar format to that used in OpenMC_
-with deviations noted here.  For a full discussion of the format
-and generation strategies see the OpenMC manual discussion_.
-
-``<freegas_cutoff>`` Attribute
-------------------------------
-
-The ``<freegas_cutoff>`` attribute is a member of the ``<ace_table>`` element and
-accepts a single floating-point number. The value provided will override the
-value of freegas_cutoff_ specified in the ``ndpp.xml`` file for the library it is
-an attribute of. If none is provided, the value provided in the ``ndpp.xml`` input
-will be applied.  The syntax for this attribute is the same as is used for the
-freegas_cutoff_ element discussed above.  This attribute has no affect on thermal
-scattering tables.
-
-As an example (which could be commonly utilized), the following shows how to set
-the H-1 free gas treatment to be applied over the entire energy range:
-
-.. code-block:: xml
-
-    <ace_table alias="H-1.70c" freegas_cutoff="-1.0" awr="0.999167" location="1" name="1001.70c" path="endf70a" temperature="2.5301e-08" zaid="1001"/>
-
-
-.. _XML: http://www.w3.org/XML/
-.. _OpenMC: https://github.com/mit-crpg/openmc
-.. _discussion: http://mit-crpg.github.io/openmc/usersguide/install.html#cross-section-configuration
+.. _TOML: https://toml.io

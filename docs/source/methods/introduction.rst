@@ -29,15 +29,15 @@ incoming and outgoing energy groups, :math:`n` and :math:`MT` are the nuclide
 and reaction channels, and :math:`i` is the volumetric region of interest.
 
 However, for certain tallies some of these variables are actually dependent 
-variables and the function relating the variables is known from the nuclear data
-present in the continuous-energy ACE file.  In the above example of multi-group
-scattering moments, the :math:`f_{n,MT}(E',E,\mu)` is tabulated in the ACE file
-as a function of the incoming energy, :math:`E'`. If this continuous functional
+variables and the function relating the variables is known from the
+continuous-energy nuclear data.  In the above example of multi-group
+scattering moments, the :math:`f_{n,MT}(E',E,\mu)` is tabulated in the nuclear
+data as a function of the incoming energy, :math:`E'`. If this continuous functional
 form is tallied instead of a discrete event (like with an analog estimator), the
 tallies' rate of convergence will increased, as discussed in `Moment Tally`_.
 
-However, these functions exist in various, non-concise forms within the ACE 
-data.  To convert these functions to a consistent and concise format such as
+However, these functions exist in various, non-concise forms within the
+nuclear data.  To convert these functions to a consistent and concise format such as
 functional expansion moments as the neutron tracking takes place would be 
 quite costly, outweighing any increase in convergence rate by the method.  
 
@@ -68,39 +68,35 @@ Overview of Program Flow
 To provide the pre-integrated nuclear data to a Monte Carlo code, NDPP performs
 the following steps:
 
-1. Read input files to determine the user's desired putput format, energy 
-group structure, representation of angular data, and a list of 
-libraries/nuclides/temperatures to perform the pre-processing for.
+1. Read the input file, which gives the libraries and temperatures to process,
+   the outgoing energy group structure, and the representation of the angular
+   data (Legendre moments or cosine bins). Check it, the nuclear data it names,
+   and the output file, and stop if there are any problems.
 
-2. NDPP will then perform the following for each library/nuclide/temperature 
-requested by the user:
+2. For each library:
 
-  2.a. Read the ACE-formatted nuclear data in to memory.
+   a. Read the nuclear data with the OpenMC Python API.
 
-  2.b. Write the header information for the pre-processed data library to be 
-  output from NDPP.
+   b. For each kind of data (inelastic scattering once, since it does not
+      depend on temperature; then elastic scattering and fission spectra, or
+      thermal scattering, at each temperature):
 
-  2.c. For each scattering reaction type, step through each of the incoming
-  energies and perform the following:
+      i. For each reaction, start from a coarse grid of incoming energies and
+         compute, at each one, the outgoing group-to-group matrix: the
+         integral of the secondary energy and angle distribution over each
+         outgoing group, as Legendre moments or cosine bins.
 
-    2.c.1. Determine the angular distribution boundaries corresponding 
-    to the energy group structure requested.
-     
-    2.c.2. Perform integration over the outgoing energy and angle 
-    dimensions to generate Legendre moments or tabular bins as 
-    requested.
+      ii. Add incoming energies between neighboring points wherever linear
+          interpolation between them does not reproduce the matrix computed
+          at the midpoint to within the tolerance.
 
-  2.d. Combine all the reaction type's data on to a unionized incoming energy 
-  grid.
+      iii. Combine the reactions on the union of their grids, weighted by
+           their cross sections, and remove the points that linear
+           interpolation reproduces to within the tolerance.
 
-  2.e. Perform optional energy grid thinning.
+   c. Write the library's results to the output file.
 
-  2.f. Write the scattering data to the output library.
-
-  2.g. Perform steps similar to 2.c to 2.f but for the fission neutron
-  outgoing energy distribution, :math:`\chi`.
-
-3. Print NDPP summary output data for the user's information.
+All of step 2b is done by NDPP's C++ core, in parallel over incoming energies.
 
 .. _Monte Carlo: http://en.wikipedia.org/wiki/Monte_Carlo_method
 .. _Moment Tally: Adam G. Nelson and William R. Martin, "Improved Convergence of Monte Carlo

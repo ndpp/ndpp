@@ -16,3 +16,5 @@ NDPP_FILETYPE = 'ndpp'
 
 from .ndpplibrary import NdppLibrary
 from .ndpp import *
+from .input import (Input, InputError, InputWarning, RunPlan, read_input,
+                    resolve_input)

@@ -6,73 +6,56 @@ Quick Install Guide
 
 This quick install guide outlines the basic steps needed to install NDPP on
 your computer. For more detailed instructions on configuring and installing
-NDPP, see :ref:`usersguide_install` in the User's Manual.
+NDPP, see :ref:`usersguide_install` in the User's Guide.
 
 -------------
 Prerequisites
 -------------
 
-In order to compile and run NDPP, a number of prerequisite software packages
-and libraries may be needed. These include:
+- Python_ 3.11 or newer
+- A C++17 compiler, such as gcc_ or clang_ (with OpenMP_ support, to run in
+  parallel)
+- git_, to obtain the source code
 
-- A Fortran compiler such as gfortran_ (version 4.6 or newer)
-- git_ version control software for obtaining source code (*optional*)
-- HDF5_ Library for portable binary output format (*optional* and *not yet implemented*)
+NDPP runs on Linux and macOS.
 
-.. _gfortran: http://gcc.gnu.org/wiki/GFortran
-.. _git: http://git-scm.com
-.. _HDF5: http://www.hdfgroup.org/HDF5/
+------------------------
+Obtaining and Installing
+------------------------
 
---------------------
-Obtaining the Source
---------------------
+Download the source code from GitHub_, then install OpenMC's Python API
+(which NDPP uses to read nuclear data, and which is not on PyPI) and NDPP,
+preferably in a virtual environment:
 
-All NDPP source code is hosted on GitHub_. You can download the source code
-directly from GitHub or, if you have the git_ version control software installed
-on your computer, you can use git to obtain the source code. The latter method
-has the benefit that it is easy to receive updates directly from the GitHub
-repository. With git installed and setup, the following command will download
-the full source code from the GitHub repository::
+.. code-block:: sh
 
-    git clone git@github.com:ndpp/ndpp.git
-
-By default, the cloned repository will be set to the development branch. To
-switch to the source of the latest stable release, run the following commands::
-
+    git clone https://github.com/ndpp/ndpp.git
     cd ndpp
-    git checkout master
+    python3 -m venv ~/envs/ndpp
+    source ~/envs/ndpp/bin/activate
+    python -m pip install "openmc @ git+https://github.com/openmc-dev/openmc.git@develop"
+    python -m pip install .
 
+This compiles NDPP's C++ core and installs the ``ndpp`` command. Check it
+with:
+
+.. code-block:: sh
+
+    ndpp --help
+
+-------
+Running
+-------
+
+Write an input file (see :ref:`usersguide_input`) and run it:
+
+.. code-block:: sh
+
+    ndpp <input_file.toml>
+
+.. _Python: https://www.python.org
+.. _gcc: https://gcc.gnu.org
+.. _clang: https://clang.llvm.org
+.. _OpenMP: https://www.openmp.org
+.. _git: https://git-scm.com
 .. _GitHub: https://github.com/ndpp/ndpp
-
--------------------------------
-Compiling on Linux and Mac OS X
--------------------------------
-
-To compile NDPP on Linux or Max OS X, run the following commands from within
-the root directory of the source code:
-
-.. code-block:: sh
-
-    cd src
-    make
-
-This will build an executable named ``ndpp``.
-
---------------------
-Compiling on Windows
---------------------
-
-To compile NDPP on a Windows operating system, you will need to first install
-Cygwin_, a Linux-like environment for Windows. When configuring Cygwin, make
-sure you install both the gfortran_ compiler (version 4.6 or newer) as well as
-git. Once you have obtained the source code, run the following commands from
-within the source code root directory:
-
-.. code-block:: sh
-
-    cd src
-    make
-
-This will build an executable named ``ndpp``.
-
-.. _Cygwin: http://www.cygwin.com/
