@@ -13,6 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(NDPP_BUILD_PYTHON "Build the ndpp._core Python extension module" ON)
 option(NDPP_BUILD_TESTS "Build the C++ unit tests (Catch2)" OFF)
+option(NDPP_COVERAGE "Instrument the C++ code for line coverage (GCC/gcov)" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -26,6 +27,20 @@ add_library(ndpp_core INTERFACE)
 target_include_directories(ndpp_core INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/ndpp/core>)
 target_compile_features(ndpp_core INTERFACE cxx_std_17)
+
+# Coverage instrumentation (tools/coverage.sh): every target that uses the
+# core is compiled and linked with gcov's flags, without optimization so
+# that each line is attributed to itself
+if(NDPP_COVERAGE)
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    message(FATAL_ERROR "NDPP_COVERAGE needs GCC")
+  endif()
+  # Non-atomic counters (tools/coverage.sh runs the tests on one thread);
+  # with optimization, inlined code is attributed to too few lines
+  target_compile_options(ndpp_core INTERFACE
+    --coverage -fprofile-update=single -O0 -g)
+  target_link_options(ndpp_core INTERFACE --coverage)
+endif()
 
 #===============================================================================
 # Python bindings

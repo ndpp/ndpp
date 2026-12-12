@@ -65,8 +65,8 @@ def _evaluate(tsl, Ein, order=ORDER, mus=None):
     table, _ = n._thermal_table(KT, STR_T, mus)
     legendre = mus is None
     return _core.evaluate_thermal(
-        table, Ein, EDGES, legendre, order if legendre else 0, mus, None,
-        None, AWR, KT, 0., FREEGAS_TOLERANCE)
+        table, Ein, EDGES, legendre, order if legendre else 0, mus, AWR, KT,
+        0., FREEGAS_TOLERANCE)
 
 
 def _moments(mus, weights, order=ORDER):
@@ -194,7 +194,7 @@ TWO_GROUPS = np.array([0., 5., 20.])
 def _continuous(Ein, nearest):
     table = thermal_table(XS, (ENERGY, TABLES, nearest), True, [], 10.)
     return _core.evaluate_thermal(
-        table, Ein, TWO_GROUPS, True, 1, None, None, None, AWR, KT, 0.,
+        table, Ein, TWO_GROUPS, True, 1, None, AWR, KT, 0.,
         FREEGAS_TOLERANCE)
 
 

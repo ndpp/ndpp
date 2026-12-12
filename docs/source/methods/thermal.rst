@@ -21,8 +21,11 @@ into a single table, written as the library's elastic data
 (:ref:`usersguide_output`): the sum of the components, each weighted by its
 cross section, normalized at each incoming energy so that the :math:`P_0`
 moments (or all bins) sum to one over the outgoing groups. The incoming
-energies run up to the top of the group structure, and the elastic components
-contribute only up to the highest energy of the library.
+energies run up to the top of the library's data: the larger of its highest
+energy (above which a transport code does not use the library) and the end of
+its tabulated cross sections, or the top of the group structure if that is
+lower. The elastic components contribute only up to the highest energy of the
+library.
 
 -----------------------------
 Coherent Elastic Scattering

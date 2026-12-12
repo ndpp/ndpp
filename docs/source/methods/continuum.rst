@@ -75,17 +75,18 @@ product:
 
 The energy integral is exact for histogram and linear-linear tables and uses
 an 8-point Gauss-Legendre rule on each tabulated interval for the logarithmic
-interpolation laws. The cosine integral uses the Lagrange-Gauss quadrature of
-:eq:`lagrange-gauss`, or a 20-point Gauss-Legendre rule over each cosine bin
-for the histogram representation.
+interpolation laws. The cosine integral is computed interval by interval, as in
+:eq:`tabular-cosine-moments`, or over each cosine bin split at the tabulated
+cosines for the histogram representation.
 
 Correlated Distributions
 ++++++++++++++++++++++++
 
 On each tabulated interval :math:`[E'_j, E'_{j+1}]`, the cosine distribution
 is :math:`p_j` up to the midpoint of the interval and :math:`p_{j+1}` above
-it. NDPP computes the angular integrals of every :math:`p_j` once (with the
-Lagrange-Gauss quadrature, or over each bin, for continuous cosines; as sums
+it. NDPP computes the angular integrals of every :math:`p_j` once (interval
+by interval, :eq:`tabular-cosine-moments`, or over each bin, for continuous
+cosines; as sums
 over the points for discrete ones) and adds each half-interval's share of the
 outgoing energy distribution times the angular integrals of its cosine
 distribution:

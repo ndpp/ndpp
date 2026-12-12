@@ -291,22 +291,13 @@ def data_dir(tmp_path_factory):
     """A cross_sections.xml with one neutron (Fe56, tabulated at 294 K and
     600 K) and one thermal (c_Synth, 294 K) library."""
     path = tmp_path_factory.mktemp('data')
-    tabular_c = getattr(openmc.stats.Tabular, 'c', None)
-    if tabular_c is None:
-        # The synthetic distributions are not normalized by reading, so
-        # give them the CDF that writing to HDF5 needs
-        openmc.stats.Tabular.c = property(lambda self: self.cdf())
-    try:
-        fe = _elastic_only(55.45)[0]
-        fe600 = _elastic_only(55.45, T=600)[0]
-        fe.kTs += fe600.kTs
-        fe.energy['600K'] = fe600.energy['600K']
-        fe.reactions[2].xs['600K'] = fe600.reactions[2].xs['600K']
-        fe.export_to_hdf5(path / 'Fe56.h5', 'w')
-        make_thermal(True).export_to_hdf5(path / 'c_Synth.h5', 'w')
-    finally:
-        if tabular_c is None:
-            del openmc.stats.Tabular.c
+    fe = _elastic_only(55.45)[0]
+    fe600 = _elastic_only(55.45, T=600)[0]
+    fe.kTs += fe600.kTs
+    fe.energy['600K'] = fe600.energy['600K']
+    fe.reactions[2].xs['600K'] = fe600.reactions[2].xs['600K']
+    fe.export_to_hdf5(path / 'Fe56.h5', 'w')
+    make_thermal(True).export_to_hdf5(path / 'c_Synth.h5', 'w')
     library = openmc.data.DataLibrary()
     library.register_file(path / 'Fe56.h5')
     library.register_file(path / 'c_Synth.h5')

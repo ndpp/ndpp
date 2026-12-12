@@ -75,3 +75,40 @@ jobs:
           clang-format --dry-run --Werror \
             $(git ls-files 'ndpp/core/*.hpp' 'src/*.cpp' 'tests/cpp/*.cpp' \
               | grep -v constants_data.hpp)
+
+  coverage:
+    # Line coverage of the C++ core and the Python package
+    # (docs/source/verification.rst). The instrumented suite takes much
+    # longer than the tests above, so it runs on develop and on request only.
+    name: Coverage
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          python -m pip install --upgrade pip
+          python -m pip install "openmc @ git+https://github.com/openmc-dev/openmc.git@develop"
+          python -m pip install scikit-build-core nanobind
+          python -m pip install --no-build-isolation \
+            -Ceditable.mode=inplace -e ".[coverage]"
+      - name: Measure coverage
+        run: tools/coverage.sh coverage
+      - name: Summary
+        run: |
+          echo '### C++ (gcovr)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat coverage/cpp.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo '### Python (pytest-cov)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          sed -n '/coverage:/,$p' coverage/python.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/

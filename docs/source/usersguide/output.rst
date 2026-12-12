@@ -99,7 +99,10 @@ One group for each processed temperature.
                normalized at each incoming energy so that the sum of the P0
                moments (Legendre) or of all bins (histogram) over the outgoing
                groups is 1. For a thermal scattering library, this is the
-               whole S(a,b) scattering (elastic and inelastic).
+               whole S(a,b) scattering (elastic and inelastic), and the
+               incoming energies end at the top of the S(a,b) data (or of
+               the group structure, if lower): above them the library does
+               not apply, and nothing is stored.
              - **chi_energy** (*double[N]*) -- Incoming energies in eV of the
                fission spectra (fissionable libraries only)
              - **total_chi**, **total_chi_g_min**, **total_chi_g_max** --

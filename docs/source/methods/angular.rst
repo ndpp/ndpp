@@ -45,37 +45,34 @@ Bonnet's recursion,
 
 starting from :math:`P_0 = 1` and :math:`P_1 = \mu`.
 
-Lagrange-Gauss Quadrature
-+++++++++++++++++++++++++
+Tabulated Cosine Distributions
+++++++++++++++++++++++++++++++
 
 When a distribution is given as a function of the laboratory cosine (the
 uncorrelated and correlated distributions in the laboratory frame of
-:ref:`methods_continuum`), its moments are computed with a Lagrange-Gauss
-quadrature. The cosine distribution :math:`p(\mu)` is evaluated at the
-:math:`K = 20` roots :math:`\mu_k` of :math:`P_K(\mu)` and replaced by its
-Lagrange interpolant through those points,
+:ref:`methods_continuum`), the cosine distribution :math:`p(\mu)` is a table
+of points :math:`\mu_1 < \dots < \mu_K` with an interpolation law between
+them. Its moments are integrated interval by interval,
 
 .. math::
-    :label: lagrange-interpolant
+    :label: tabular-cosine-moments
 
-    p(\mu) \approx \sum_{k=1}^{K} p(\mu_k) \ell_k(\mu), \qquad
-    \ell_k(\mu) = \prod_{j \ne k} \frac{\mu - \mu_j}{\mu_k - \mu_j}.
+    \int_{-1}^{1} P_l(\mu) p(\mu) \, d\mu = \sum_{k=1}^{K-1}
+    \int_{\mu_k}^{\mu_{k+1}} P_l(\mu) p(\mu) \, d\mu,
 
-The product of the interpolant, a polynomial of degree :math:`K - 1`, and
-:math:`P_l` is integrated exactly by Gauss-Legendre quadrature with
-:math:`N = \lceil (K + L - 1)/2 \rceil` points :math:`\mu_n` and weights
-:math:`w_n`, so that
+each with a 20-point Gauss-Legendre rule mapped onto the interval. On one
+interval a histogram or linear-linear :math:`p(\mu)` is a polynomial of
+degree at most one, so the integrand is a polynomial of degree at most
+:math:`l + 1`, which the rule integrates exactly up to :math:`l = 38`; the
+kinks of the table at its points cost no accuracy because the rule never
+spans one. The logarithmic laws are smooth on each interval and are
+integrated to round-off.
 
-.. math::
-    :label: lagrange-gauss
-
-    \int_{-1}^{1} P_l(\mu) p(\mu) \, d\mu \approx \sum_{k=1}^{K} p(\mu_k)
-    W_{k,l}, \qquad W_{k,l} = \sum_{n=1}^{N} w_n P_l(\mu_n) \ell_k(\mu_n).
-
-The weights :math:`W_{k,l}` depend only on :math:`K` and :math:`L` and are
-computed once per run. The rule integrates any cosine distribution that is a
-polynomial of degree below :math:`K` exactly; tabulated distributions with
-kinks are integrated approximately.
+An earlier version of NDPP replaced :math:`p(\mu)` by a single polynomial of
+degree 19 through 20 points on :math:`[-1, 1]` (a Lagrange-Gauss rule). That
+is exact only for distributions that are themselves polynomials, and on
+tables with kinks it gave relative errors of up to :math:`10^{-3}` in the
+higher moments (:ref:`verification`).
 
 Discrete cosines :math:`\mu_k` with probabilities :math:`p_k` have the moments
 :math:`\sum_k p_k P_l(\mu_k)`.
@@ -94,8 +91,9 @@ computes the probability of each,
     H_{k,g}(E) = \int_{E_{g-1}}^{E_g} dE' \int_{\mu_{k-1}}^{\mu_k} d\mu \,
     f(E \rightarrow E', \mu), \qquad k = 1, \dots, K.
 
-A distribution given as a function of the laboratory cosine is integrated
-over each bin with a 20-point Gauss-Legendre rule. A discrete cosine adds its
+A tabulated distribution of the laboratory cosine is integrated over each
+bin exactly, split at the tabulated points inside the bin (with an 8-point
+Gauss-Legendre rule on each piece for the logarithmic laws). A discrete cosine adds its
 whole probability to the bin that holds it, and a cosine of exactly 1 to the
 last bin. Kernels that integrate in another variable (the center-of-mass
 cosine, for instance) split their integrals where the laboratory cosine

@@ -129,7 +129,28 @@ densities are
 
 where :math:`\theta(E)`, :math:`a(E)` and :math:`b(E)` are the tabulated
 parameters, and :math:`x = (E - U)/\theta` (or :math:`(E - U)/a` for the Watt
-spectrum). At each incoming energy NDPP linearizes the density on
+spectrum). Each normalization :math:`I` is the integral of the unnormalized
+density from 0 to :math:`E - U`; the same expressions with :math:`x` replaced
+by :math:`y = E'/\theta` (or :math:`E'/a`) give the integral
+:math:`F(E')` from 0 to any :math:`E'`.
+
+In the laboratory frame (the only frame evaluated data use for these
+spectra), the probability of an outgoing group is therefore exact:
+
+.. math::
+    :label: analytic-group
+
+    \int_{E_{g-1}}^{E_g} f(E') \, dE' = \frac{F(\min(E_g, E - U)) -
+    F(E_{g-1})}{I}.
+
+For :math:`y < 0.1` each closed form is the difference of terms much larger
+than :math:`F` and loses digits to cancellation, so there :math:`F(E')` is
+computed instead as :math:`\int_0^{\sqrt{E'}} 2t f(t^2) \, dt` with a
+20-point Gauss-Legendre rule, which is exact to round-off for these smooth,
+nearly polynomial integrands.
+
+In the center-of-mass frame, the density is needed at arbitrary
+:math:`E'`, so NDPP linearizes it at each incoming energy on
 :math:`[10^{-5}\text{ eV}, E - U]`: starting from the two end points, it
 bisects every interval whose midpoint density differs from the linear
 interpolation of its ends by more than :math:`10^{-5}` relative to the
