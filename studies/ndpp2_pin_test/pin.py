@@ -21,6 +21,11 @@ p.add_argument('--batches', type=int, default=100_000,
                help='active batches')
 p.add_argument('--dir', default='ce')
 p.add_argument('--temperature', type=float, default=600.0)
+p.add_argument('--methods', nargs='*',
+               default=['analog', 'ndpp_tl', 'ndpp_coll', 'consistent'],
+               help='scattering methods to tally (none: only the common '
+                    'MGXS tallies)')
+p.add_argument('--no-tallies', action='store_true')
 p.add_argument('--test', action='store_true',
                help='keep only H1, O16 and U235 (pipeline test data)')
 args = p.parse_args() if __name__ == '__main__' else p.parse_args([''])
@@ -99,8 +104,9 @@ if __name__ == '__main__':
         space=openmc.stats.Box((-0.4, -0.4, -1), (0.4, 0.4, 1)),
         constraints={'fissionable': True})
     # Statepoints at about 10 per decade of active batches
+    decades = np.log10(args.batches)
     active = np.unique(np.round(np.logspace(
-        1, np.log10(args.batches), int(10 * np.log10(args.batches)) - 9)))
+        min(1.0, decades), decades, max(int(10 * decades) - 9, 1))))
     s.statepoint = {'batches': [int(args.inactive + b) for b in active]}
 
     # Group structure: the NDPP library's
@@ -122,6 +128,11 @@ if __name__ == '__main__':
     }
     model.tallies = openmc.Tallies()
     libs = {}
+    methods = {k: v for k, v in methods.items() if k in args.methods}
+    if not methods and not args.no_tallies:
+        methods = {'common': ([], None)}
+    if args.no_tallies:
+        methods = {}
     for name, (types, estimator) in methods.items():
         lib = openmc.mgxs.Library(model.geometry, name=name)
         lib.energy_groups = groups
