@@ -113,50 +113,50 @@ kinematics with :math:`10^7` to :math:`2 \times 10^7` histories.
       - Cases
       - Agreement
     * - Elastic, target at rest
-      - Adaptive quadrature over the center-of-mass cosine :math:`w`, where
-        :math:`E'(w)` and :math:`\mu(w)` are explicit, so no Jacobian is
-        needed
+      - Adaptive quadrature over the center-of-mass cosine
+        (:ref:`verification_ref_twobody`)
       - :math:`A` = 1 (where the laboratory Jacobian is singular) and 100,
         group edges inside the outgoing range, isotropic and anisotropic,
         Legendre and histogram
       - :math:`10^{-6}` (:math:`2 \times 10^{-5}` for hydrogen)
     * - Elastic, free gas
-      - Brute-force triple integral over target speed, target direction and
-        center-of-mass cosine; Monte Carlo sampling of the target motion
-        for anisotropic (hydrogen at 1 keV) and histogram cases
+      - Direct double integral of :math:`S(\alpha, \beta)`
+        (:ref:`verification_ref_freegas`); Monte Carlo sampling of the
+        target motion (:ref:`verification_ref_mc`) for anisotropic and
+        histogram cases
       - H-1 and O-16 from :math:`10^{-5}` eV to 1 eV (P0-P3) by
         quadrature, up to 1 keV by sampling
       - :math:`10^{-7}` quadrature, :math:`5 \times 10^{-4}` Monte Carlo
     * - Uncorrelated, laboratory
-      - Product of energy and cosine integrals done separately by adaptive
-        quadrature
+      - Product of energy and cosine integrals
+        (:ref:`verification_ref_lab`)
       - Linear and tabular cosine PDFs
       - :math:`10^{-12}`
     * - Uncorrelated, center of mass
-      - Adaptive double integral over the center-of-mass outgoing energy
-        and cosine, binned by the laboratory energy and cosine they imply
+      - Double integral over the center-of-mass energy and cosine
+        (:ref:`verification_ref_cm`); Monte Carlo (:ref:`verification_ref_mc`)
       - :math:`A` = 0.5, 2, 55.45; Legendre and histogram
       - :math:`10^{-10}`
     * - Correlated (laboratory and center of mass)
-      - Nearest-cosine-table rule integrated exactly; adaptive double
-        integral in the center-of-mass frame
+      - Nearest-cosine-table rule (:ref:`verification_ref_lab`,
+        :ref:`verification_ref_cm`)
       - Kinked tables, finely tabulated outgoing energies
       - :math:`10^{-10}` to :math:`10^{-13}`
     * - Kalbach-Mann
-      - Adaptive double integral of the Kalbach-Mann angular form
+      - :ref:`verification_ref_cm` with the Kalbach-Mann cosine PDF
       - :math:`A` = 1, 55.45; several group structures; zero-width
         intervals
       - :math:`10^{-10}`
     * - N-body phase space
-      - Adaptive double integral of the phase-space energy density
+      - :ref:`verification_ref_cm` with the phase-space energy PDF
       - 3, 4 and 5 bodies, :math:`A` = 1, 8.93
       - :math:`10^{-10}`
     * - Maxwell, evaporation, Watt, general evaporation
-      - Adaptive quadrature of the closed-form spectra
+      - Quadrature of the closed-form spectra (:ref:`verification_ref_lab`)
       - Including spectra cut off at :math:`E - U`
       - :math:`2 \times 10^{-5}`
     * - Legendre and mixture angular data
-      - Closed-form moments
+      - Closed form
       - Legendre series, Legendre and uniform mixture
       - :math:`2 \times 10^{-5}`
     * - Unit-base interpolation of histogram tables
@@ -165,8 +165,8 @@ kinematics with :math:`10^7` to :math:`2 \times 10^7` histories.
       - :math:`10^{-14}`
     * - Thermal: coherent and incoherent elastic, discrete inelastic,
         interpolation between tables
-      - Closed-form sums over Bragg edges, the analytic incoherent elastic
-        cosine distribution, exact sums over discrete points
+      - Sums over Bragg edges and discrete points, quadrature of the
+        incoherent elastic cosine PDF (:ref:`verification_ref_thermal`)
       - Skewed and equally probable discrete data; nearest and linear table
         interpolation
       - :math:`10^{-12}` to :math:`10^{-13}`
@@ -202,7 +202,7 @@ output file is read back by a reader written in the test from the documented
 format (:ref:`usersguide_output`), not by NDPP's own code. At four to five
 incoming energies per law, taken from NDPP's own grid (so the comparison
 includes the grid and its interpolation), each result is compared with a
-reference:
+reference (the data are listed in full in :ref:`verification_data`):
 
 .. list-table::
     :header-rows: 1
@@ -216,60 +216,61 @@ reference:
       - Elastic only, :math:`A` = 55.45, 294 K and 600 K; center-of-mass
         cosine PDF :math:`(1 + b\mu)/2` with :math:`b` rising from 0 below
         10 keV to 0.6 at 20 MeV
-      - Target at rest above 400 kT; free gas below
+      - :ref:`verification_ref_twobody` above 400 kT;
+        :ref:`verification_ref_freegas` below
       - :math:`10^{-9}`, :math:`10^{-6}`
     * - ``Syn_level``
       - Discrete level (MT 51), :math:`Q` = -4.4 MeV, :math:`A` = 11.9,
         anisotropic in the center of mass
-      - Two-body integral in :math:`w`
+      - :ref:`verification_ref_twobody`
       - :math:`10^{-9}`
     * - ``Syn_continuum_lab``
       - Continuum (MT 91), uncorrelated tabular energy and kinked cosine
         tables, laboratory frame
-      - Separate energy and cosine integrals
+      - :ref:`verification_ref_lab`
       - :math:`10^{-9}`
     * - ``Syn_continuum_cm``
       - As above, center-of-mass frame, :math:`A` = 2
-      - Center-of-mass double integral
+      - :ref:`verification_ref_cm`
       - :math:`10^{-9}`
     * - ``Syn_kalbach``
       - Kalbach-Mann with slope and precompound fraction varying with
         outgoing energy
-      - Center-of-mass double integral
+      - :ref:`verification_ref_cm`
       - :math:`10^{-9}`
     * - ``Syn_correlated_lab``, ``Syn_correlated_cm``
       - Correlated angle-energy data with a different cosine table at each
         outgoing energy
-      - Nearest-table rule; center-of-mass double integral
+      - :ref:`verification_ref_lab`; :ref:`verification_ref_cm`
       - :math:`10^{-9}`
     * - ``Syn_nbody``
       - N-body phase space (MT 22), 3 bodies, :math:`Q` = -2.2 MeV
-      - Center-of-mass double integral
+      - :ref:`verification_ref_cm`
       - :math:`10^{-9}`
     * - ``Syn_evaporation``
       - Evaporation (MT 16, yield 2) and Maxwell (MT 17, yield 3) spectra
-      - Quadrature of the spectra; checks the yield weighting of the
+      - :ref:`verification_ref_lab`; checks the yield weighting of the
         nu-inelastic matrix
       - :math:`2 \times 10^{-5}`
     * - ``Syn_fission``
       - Fission: prompt spectrum mixing Watt and Maxwell laws by their
         applicability, :math:`\nu(E)` linear, one Maxwell and one tabulated
         delayed group
-      - Quadrature of each spectrum, weighted by the yields
+      - :ref:`verification_ref_lab`
       - :math:`2 \times 10^{-5}`
     * - ``c_Syn_coherent``
       - Thermal: coherent elastic (Bragg edges) and skewed discrete
         inelastic
-      - Sum over Bragg edges and discrete points
+      - :ref:`verification_ref_thermal`
       - :math:`10^{-9}`
     * - ``c_Syn_incoherent``
       - Thermal: analytic incoherent elastic and discrete inelastic
-      - Adaptive quadrature of the incoherent elastic cosine PDF
+      - :ref:`verification_ref_thermal`
       - :math:`10^{-9}`
     * - ``c_Syn_continuous``
       - Thermal: incoherent elastic with discrete cosines, continuous
         inelastic with its own cosines at each outgoing energy
-      - Nearest tabulated incoming energy, as OpenMC samples these data
+      - :ref:`verification_ref_thermal` (nearest table)
       - :math:`10^{-9}`
 
 Tolerances are relative to the total of the compared result (the sum of its
@@ -300,6 +301,386 @@ of the output (:ref:`usersguide_output`) and need no reference solution:
 ``test_temperatures`` checks that each temperature of the data is processed
 separately, and ``test_every_library_processed`` that every library in the
 input appears in the output.
+
+.. _verification_references:
+
+-------------------
+Reference Solutions
+-------------------
+
+This section derives every reference solution the tests compare against
+and says how each is computed. The code is in ``tests/references.py``, and
+the thermal and Monte Carlo references are in the tests that use them.
+Throughout, :math:`E` is the incoming energy, :math:`E'` the outgoing
+energy, :math:`\mu` the laboratory cosine, :math:`w` the center-of-mass
+cosine, :math:`A` the atomic weight ratio of the target, and
+:math:`[E_{g-1}, E_g]` an outgoing group. A reference returns the group
+Legendre moments
+
+.. math::
+    :label: ref-moments
+
+    S_{l,g}(E) = \int_{E_{g-1}}^{E_g} dE' \int_{-1}^{1} d\mu \,
+    P_l(\mu) f(E \rightarrow E', \mu),
+
+or the bin probabilities :math:`H_{k,g}(E)` of :eq:`angular-bins`. Unless
+noted otherwise, both are normalized so that :math:`\sum_g S_{0,g} = 1`
+(or :math:`\sum_{g,k} H_{k,g} = 1`), as NDPP normalizes each reaction
+before weighting it by its cross section.
+
+Three choices keep the references independent of NDPP:
+
+* **General-purpose integrators.** The integrals use SciPy's adaptive
+  QUADPACK routines (``scipy.integrate.quad`` and ``quad_vec``), exact sums
+  over discrete points, or random sampling. NDPP uses fixed-order Gauss
+  rules on tabulated intervals, closed forms, and its own adaptive grids.
+* **Different variables.** Where NDPP changes variables to make its
+  integrands smooth (the laboratory energy and cosine for two-body
+  scattering, :math:`s = \sqrt{\alpha}` for free gas), the references
+  integrate in the variables of the physics (the center-of-mass cosine, the
+  cosine and outgoing energy of :math:`S(\alpha, \beta)`).
+* **Definitions, not code.** Each reference is written from the definition
+  of its law in the ENDF-6 manual and OpenMC's documentation of how it
+  samples the data, not from NDPP's implementation.
+
+Quadrature references ask QUADPACK for a relative error of
+:math:`10^{-12}` to :math:`10^{-13}`, with every point where an integrand
+has a kink (a tabulated point, a group or bin boundary) given as a
+breakpoint so that the adaptive rule never straddles one. They are accurate
+to about :math:`10^{-12}` (:math:`10^{-10}` for free gas).
+
+.. _verification_ref_angular:
+
+Cosine Distributions
+++++++++++++++++++++
+
+For a cosine PDF :math:`p(\mu)` (``references.angular``),
+
+.. math::
+    :label: ref-angular
+
+    a_l = \int_{-1}^{1} P_l(\mu) p(\mu) \, d\mu, \qquad
+    h_k = \int_{\mu_{k-1}}^{\mu_k} p(\mu) \, d\mu,
+
+by adaptive quadrature with the tabulated cosines as breakpoints. Discrete
+cosines :math:`\mu_i` with weights :math:`w_i` (``references.discrete``)
+give :math:`a_l = \sum_i w_i P_l(\mu_i)` and put each weight in the bin
+that holds its cosine (a cosine on a boundary counts in the bin above it;
+:math:`\mu = 1` in the last bin).
+
+.. _verification_ref_twobody:
+
+Two-Body Scattering on a Target at Rest
++++++++++++++++++++++++++++++++++++++++
+
+Elastic scattering (:math:`Q = 0`) and discrete-level inelastic scattering
+(:math:`Q < 0`) are integrated over the center-of-mass cosine :math:`w`
+(``references.twobody``). With
+
+.. math::
+
+    R = \sqrt{1 + \frac{(A + 1) Q}{A E}}, \qquad s = A R,
+
+conservation of energy and momentum give the outgoing energy and laboratory
+cosine as explicit functions of :math:`w`:
+
+.. math::
+    :label: ref-twobody
+
+    E'(w) = E \frac{s^2 + 2 s w + 1}{(A + 1)^2}, \qquad
+    \mu(w) = \frac{1 + s w}{\sqrt{s^2 + 2 s w + 1}}.
+
+Because :math:`E'` is linear in :math:`w`, the range of :math:`w` that
+lands in group :math:`g` is exact:
+:math:`w \in [w(E_{g-1}), w(E_g)] \cap [-1, 1]` with
+:math:`w(E') = [E'(A+1)^2/E - s^2 - 1] / (2s)`. Then
+
+.. math::
+
+    S_{l,g} = \int_{w(E_{g-1})}^{w(E_g)} p(w) \, P_l(\mu(w)) \, dw,
+
+by adaptive quadrature, and no Jacobian :math:`dw/d\mu` is needed (it is
+singular at :math:`\mu = 0` for hydrogen and where :math:`s < 1`). For
+cosine bins, the :math:`w` where :math:`\mu(w)` crosses each bin boundary
+is found with Brent's method, bracketed on a grid of 2001 points that
+includes the minimum of :math:`\mu` at :math:`w = -s` when :math:`s < 1`,
+and each piece between crossings is integrated into the bin of its
+midpoint.
+
+.. _verification_ref_freegas:
+
+Free-Gas Elastic Scattering
++++++++++++++++++++++++++++
+
+For a constant cross section and isotropic scattering in the center of mass,
+the free-gas kernel is the scattering law :math:`S(\alpha, \beta)` of an
+ideal gas (``references.freegas``):
+
+.. math::
+    :label: ref-freegas
+
+    f(E \rightarrow E', \mu) \propto \sqrt{\frac{E'}{E}}
+    \frac{1}{\sqrt{4 \pi \alpha}}
+    \exp\left[-\frac{(\alpha + \beta)^2}{4 \alpha}\right], \qquad
+    \alpha = \frac{E + E' - 2 \mu \sqrt{E E'}}{A k T}, \quad
+    \beta = \frac{E' - E}{k T}.
+
+The reference integrates :eq:`ref-freegas` times :math:`P_l(\mu)`
+directly: the inner integral over :math:`\mu \in [-1, 1]` with
+breakpoints at 0.9, 0.99 and 0.999 (the kernel is sharply peaked near
+:math:`\mu = 1` when :math:`E' \approx E`), the outer over each group with
+breakpoints at :math:`E/2`, :math:`E` and :math:`2E`, up to
+:math:`E'_{max} = (\sqrt{E} + 40 \sqrt{kT (A+1)/A} + 1)^2`, beyond which
+the kernel is below :math:`e^{-1600}`. Relative tolerances are
+:math:`10^{-11}` (inner) and :math:`10^{-10}` (outer). NDPP instead
+integrates the cosine in :math:`s = \sqrt{\alpha}` with a fixed
+Gauss-Legendre rule and the outgoing energy with adaptive Simpson
+quadrature (:ref:`methods_free_gas`).
+
+.. _verification_ref_cm:
+
+Center-of-Mass Continuum Distributions
+++++++++++++++++++++++++++++++++++++++
+
+A distribution with outgoing energy PDF :math:`f(E')` on
+:math:`[0, E'_{max}]` and cosine PDF :math:`p(w, E')` in the center-of-mass
+frame (``references.center_of_mass``) transforms to the laboratory frame
+with :math:`a = \sqrt{E}/(A+1)` and :math:`t = \sqrt{E'}`:
+
+.. math::
+    :label: ref-cm
+
+    E_{lab} = t^2 + a^2 + 2 a t w, \qquad
+    \mu = \frac{t w + a}{\sqrt{E_{lab}}}.
+
+Then
+
+.. math::
+
+    S_{l,g} = \int_0^{E'_{max}} dE' f(E')
+    \int_{w_-(E')}^{w_+(E')} dw \, p(w, E') P_l(\mu(w, E')),
+
+where, because :math:`E_{lab}` is linear in :math:`w`, the limits
+:math:`w_\mp = (E_{g-1,g} - t^2 - a^2)/(2at)`, clipped to :math:`[-1, 1]`,
+are exact. The inner integral uses a 64-point Gauss-Legendre rule on each
+piece of :math:`w` between the kinks of :math:`p` and, for cosine bins,
+between the :math:`w` where :math:`\mu` crosses a bin boundary (found by
+Brent's method on a 4001-point grid that includes the minimum of
+:math:`\mu` at :math:`w = -t/a`). The outer integral is adaptive
+(``quad_vec``, relative tolerance :math:`10^{-12}`) in
+:math:`\theta`, with :math:`E' = E'_{max} \sin^2\theta`, which removes the
+square-root behavior of phase-space and evaporation-like spectra at the
+ends. It is split into panels at the breakpoints of :math:`f` and
+:math:`p` and at the :math:`E'` where a group boundary is reached at
+:math:`w = \pm 1`, :math:`E' = (\sqrt{E_g} \mp a)^2` (and, for bins, where
+a group boundary meets a bin boundary).
+
+The same function gives the reference of every center-of-mass law, with:
+
+* **Uncorrelated tabular data:** :math:`f` the linear-linear table and
+  :math:`p(w)` the cosine table, independent of :math:`E'`.
+* **Kalbach-Mann:** :math:`p(w, E') = \frac{a_s}{2 \sinh a_s}
+  [\cosh(a_s w) + r \sinh(a_s w)]`, with the slope :math:`a_s(E')` and
+  precompound fraction :math:`r(E')` interpolated linearly in :math:`E'`.
+* **Correlated data:** :math:`p(w, E')` the cosine table of the tabulated
+  outgoing energy nearest :math:`E'` (how OpenMC samples these data), with
+  breakpoints at the midpoints between tabulated outgoing energies.
+* **N-body phase space:** :math:`f(E') \propto \sqrt{E'}
+  (E'_{max} - E')^{3n/2 - 4}` for :math:`n` bodies of total mass
+  :math:`M` neutron masses, :math:`E'_{max} = \frac{M-1}{M}
+  (\frac{A}{A+1} E + Q)`, and :math:`p = 1/2`.
+
+.. _verification_ref_lab:
+
+Laboratory-Frame Distributions and Spectra
+++++++++++++++++++++++++++++++++++++++++++
+
+An uncorrelated laboratory-frame distribution is a product
+(``references.lab_uncorrelated``):
+
+.. math::
+
+    S_{l,g} = \left[ \int_{E_{g-1}}^{E_g} f(E') \, dE' \right] a_l,
+
+with the energy integral by adaptive quadrature (breakpoints at the
+tabulated energies) and :math:`a_l` from :eq:`ref-angular`. An isotropic
+spectrum (``references.spectrum``) is the first factor alone, normalized to
+one. The analytic spectra are written from their ENDF-6 definitions on
+:math:`0 \le E' \le E - U`:
+
+.. math::
+
+    f_{Maxwell}(E') \propto \sqrt{E'} e^{-E'/\theta(E)}, \quad
+    f_{evap}(E') \propto E' e^{-E'/\theta(E)}, \quad
+    f_{Watt}(E') \propto e^{-E'/a(E)} \sinh\sqrt{b(E) E'},
+
+and are integrated as written (NDPP tabulates them first;
+:ref:`verification_observed`). The fission spectra combine these as
+defined in :ref:`methods_chi`: the prompt spectrum is the sum of its
+distributions weighted by their applicabilities :math:`\pi_i(E)`,
+:math:`\chi_p = \sum_i \pi_i \chi_i`, and the total spectrum weights the
+prompt and delayed spectra by their yields,
+:math:`\chi = (\nu_p \chi_p + \sum_d \nu_d \chi_d)/(\nu_p + \sum_d \nu_d)`.
+
+Correlated laboratory-frame data (``references.lab_correlated``) apply, on
+each interval :math:`[E'_j, E'_{j+1}]` of the outgoing energy table, the
+cosine distribution of :math:`E'_j` below the midpoint and that of
+:math:`E'_{j+1}` above it:
+
+.. math::
+
+    S_{l,g} = \sum_j \left[ \int_{[E'_j, m_j] \cap g} f \, dE' \right]
+    a_l^{(j)} + \left[ \int_{[m_j, E'_{j+1}] \cap g} f \, dE' \right]
+    a_l^{(j+1)}, \qquad m_j = \tfrac{1}{2}(E'_j + E'_{j+1}),
+
+with each :math:`a^{(j)}` from :eq:`ref-angular` (or the discrete sums for
+discrete cosines).
+
+.. _verification_ref_thermal:
+
+Thermal Scattering
+++++++++++++++++++
+
+The thermal references follow the definitions of the data in OpenMC's
+documentation. Elastic scattering does not change the energy, so it all
+goes to the group that holds :math:`E`.
+
+* **Coherent elastic:** the Bragg edges :math:`E_i < E` with cumulative
+  structure factors :math:`F_i` scatter with probability
+  :math:`(F_i - F_{i-1})/E` to the cosine :math:`\mu_i = 1 - 2E_i/E`, so
+  :math:`S_l = \sum_{E_i < E} \frac{F_i - F_{i-1}}{E} P_l(\mu_i)`.
+* **Incoherent elastic (analytic):** with Debye-Waller integral :math:`W`
+  and bound cross section :math:`\sigma_b`,
+  :math:`p(\mu) \propto e^{-2EW(1-\mu)}` and
+  :math:`\sigma(E) = \frac{\sigma_b}{2} \frac{1 - e^{-4EW}}{2EW}`; the
+  moments come from :eq:`ref-angular` by quadrature.
+* **Incoherent elastic (discrete):** equally probable cosines at each
+  tabulated energy, interpolated linearly between them in :math:`E`.
+* **Discrete incoherent inelastic:** at each tabulated energy, each of the
+  :math:`N` outgoing energies has weight :math:`1/N` (for skewed data the
+  first and last two have relative weights 0.1 and 0.4), shared equally by
+  its cosines. The test data scale their outgoing energies with :math:`E`
+  and keep their cosines fixed, so interpolating between tabulated energies
+  is exact and the reference is an exact sum at any :math:`E`.
+* **Continuous incoherent inelastic:** the tables of the tabulated
+  incoming energy nearest :math:`E` apply (how OpenMC samples these data,
+  NDPP's default); within them, each outgoing energy has its own discrete
+  cosines, applied as in correlated laboratory-frame data.
+
+The end-to-end reference adds the elastic and inelastic parts weighted by
+their cross sections and normalizes the sum to one.
+
+.. _verification_ref_mc:
+
+Monte Carlo References
+++++++++++++++++++++++
+
+The slow kernel tests sample the collisions themselves, with no integration
+at all, in units where :math:`E = v^2`:
+
+* **Free gas:** each component of the target velocity :math:`\mathbf{V}` is
+  normal with variance :math:`kT/(2A)`; each sample is weighted by the
+  relative speed :math:`|\mathbf{v}_n - \mathbf{V}|` (the collision rate for
+  a constant cross section). The center-of-mass velocity is
+  :math:`\mathbf{v}_{cm} = (\mathbf{v}_n + A\mathbf{V})/(A+1)`, the
+  center-of-mass cosine is sampled about the relative velocity (uniformly,
+  from :math:`(1 + bw)/2` by inversion, or from a histogram), and the
+  outgoing velocity is
+  :math:`\mathbf{v}_{cm} + |\mathbf{v}_n - \mathbf{v}_{cm}| \boldsymbol{\Omega}`.
+* **Center-of-mass continuum:** :math:`E'` is sampled from the inverted
+  CDF of the energy table, :math:`w` by rejection from :math:`(1 + bw)/2`,
+  and :eq:`ref-cm` gives the laboratory energy and cosine.
+
+Each sample's group and :math:`P_l(\mu)` (or bin) are tallied over
+:math:`10^7` to :math:`2 \times 10^7` histories with a fixed seed. The
+statistical standard deviation of a group's moments is about
+:math:`10^{-4}`, hence the tolerances of :math:`4` to
+:math:`5 \times 10^{-4}`. These references test the same physics as
+:eq:`ref-freegas` and :eq:`ref-cm` through a different route (sampling
+velocities rather than integrating a kernel), so an error in the kernel
+formula itself would show up here.
+
+Closed Forms
+++++++++++++
+
+A few kernel tests are built so that the answer is known exactly:
+interpolating an isotropic and a :math:`(1+\mu)/2` cosine table halfway
+gives moments :math:`[1, 1/6, 0, \dots]`; a uniform outgoing energy PDF with
+the cosine PDF :math:`(1 + b\mu)/2` gives each group's overlap times
+:math:`[1, b/3, 0, \dots]`; a Legendre series gives its own coefficients;
+and identical histogram tables interpolated in incoming energy give the
+table's own group probabilities.
+
+.. _verification_data:
+
+Test Data
++++++++++
+
+The synthetic libraries hold the following data (``tests/synthetic.py``).
+Cross sections are linear from the threshold (zero) to their value at
+20 MeV; every library also has an isotropic elastic reaction with a
+constant 4 b cross section, except ``Syn_elastic``.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 22 78
+
+    * - Library
+      - Data
+    * - ``Syn_elastic``
+      - :math:`A = 55.45`; 294 K and 600 K; :math:`\sigma` from 10 b at
+        :math:`10^{-5}` eV to 2 b at 20 MeV; center-of-mass cosine PDF
+        :math:`(1 + b w)/2` with :math:`b = 0` at :math:`10^{-5}` eV and
+        10 keV and :math:`b = 0.6` at 20 MeV
+    * - ``Syn_level``
+      - MT 51, :math:`A = 11.9`, :math:`Q = -4.4` MeV, :math:`\sigma(20
+        \text{ MeV}) = 0.4` b; :math:`p(w) = (1 + 0.4 w)/2`
+    * - ``Syn_continuum_lab``
+      - MT 91, laboratory frame, :math:`A = 20`, :math:`Q = -1` MeV;
+        :math:`f(E')` linear through (0, 0), (0.2 MeV, 2), (1 MeV, 1),
+        (3 MeV, 0), normalized; :math:`p(\mu)` linear through (-1, 0.2),
+        (0.3, 0.8), (1, 0.5), normalized
+    * - ``Syn_continuum_cm``
+      - As above, center-of-mass frame, :math:`A = 2`; :math:`f(E')`
+        through (0, 1), (1 MeV, 1), (5 MeV, 0); :math:`p(w)` through
+        (-1, 0.2), (0.2, 0.9), (1, 0.3)
+    * - ``Syn_kalbach``
+      - :math:`A = 55.45`, :math:`Q = -1` MeV; :math:`f(E')` through
+        (0, 0), (2 MeV, 3), (6 MeV, 1), (10 MeV, 0); slope 0.2, 0.8, 1.5,
+        2.5 and precompound fraction 0, 0.3, 0.6, 0.9 at the same energies
+    * - ``Syn_correlated_lab``, ``Syn_correlated_cm``
+      - :math:`A = 10` (laboratory) and 6 (center of mass),
+        :math:`Q = -1` MeV; :math:`f(E')` through (0, 1), (1 MeV, 2),
+        (3 MeV, 1), (4 MeV, 0); a different linear cosine table on
+        (-1, -0.5, 1) at each of the four outgoing energies
+    * - ``Syn_nbody``
+      - MT 22, :math:`A = 8.93`, :math:`Q = -2.2` MeV, 3 bodies of total
+        mass 3
+    * - ``Syn_evaporation``
+      - :math:`A = 30`; MT 16 (yield 2, :math:`Q = -8` MeV) evaporation
+        with :math:`\theta` from 1 to 1.2 MeV, :math:`U = 0.1` MeV; MT 17
+        (yield 3, :math:`Q = -13` MeV) Maxwell with :math:`\theta` from
+        0.5 to 0.7 MeV, :math:`U = 0.2` MeV; isotropic
+    * - ``Syn_fission``
+      - :math:`A = 233`; prompt :math:`\nu = 2.4 + 10^{-7} E`; Watt
+        (:math:`a` 0.988 to 1.0 MeV, :math:`b` 2.249 to 2.3 /MeV) with
+        applicability 0.7 to 0.4 and Maxwell (:math:`\theta` 1.3 to
+        1.4 MeV) with applicability 0.3 to 0.6; delayed groups with
+        yields 0.01 (Maxwell, :math:`\theta` = 0.4 MeV) and 0.006 (linear
+        table through (0, 0), (0.1 MeV, 1), (1 MeV, 0))
+    * - ``c_Syn_coherent``
+      - :math:`A = 11.9`; Bragg edges at 2, 5, 12, 30 and 100 meV with
+        structure factor increments 0.01, 0.02, 0.015, 0.03, 0.02; skewed
+        discrete inelastic data at 12 energies from :math:`10^{-5}` to 4 eV,
+        8 outgoing energies (0.2 to 5 times :math:`E`) with 4 cosines each
+    * - ``c_Syn_incoherent``
+      - Analytic incoherent elastic (:math:`\sigma_b = 80` b,
+        :math:`W = 2.5` /eV); the same discrete inelastic data, not
+        skewed
+    * - ``c_Syn_continuous``
+      - Tabulated incoming energies 1.5 meV to 4 eV; discrete incoherent
+        elastic (6 cosines per energy); continuous inelastic with outgoing
+        energies 0 to 3 :math:`E`, each with 4 equally probable cosines
 
 --------------------
 Regression (Golden)
@@ -344,9 +725,9 @@ conversion of OpenMC distributions.
 
 .. _verification_observed:
 
----------------------------------
-Observed Agreement and Defects
----------------------------------
+--------------------------------
+Observed Agreement and Limits
+--------------------------------
 
 Largest Differences
 +++++++++++++++++++
@@ -428,38 +809,6 @@ documented convergence tolerances, with margins of 100 and 10. The
 tolerances in the tests are kept well above the observed differences so that
 the tests do not fail on another compiler or math library, but far below any
 error that would matter in a transport calculation.
-
-Defects Found by These Tests
-++++++++++++++++++++++++++++
-
-Writing the end-to-end tests and measuring coverage found three defects,
-all fixed in the same change that added them:
-
-* **Thermal tables lost outgoing energies below the lowest group edge.**
-  NDPP raises the lowest edge of the group structure (0 eV) to the bottom of
-  its incoming energy grid, but the thermal kernels also used the raised
-  edge for outgoing energies, so neutrons scattered below
-  :math:`10^{-5}` eV were dropped instead of counted in the lowest group.
-  The kernels now always use the user's group structure for outgoing
-  energies.
-* **Approximate cosine integration in the laboratory frame.** Legendre
-  moments of tabulated laboratory cosine distributions used a single
-  20-point Lagrange-Gauss rule on :math:`[-1, 1]`, which is only exact for
-  polynomials. On tables with kinks the error reached :math:`6 \times
-  10^{-5}` for uncorrelated data and :math:`10^{-3}` in the higher moments
-  of correlated data. NDPP now integrates each tabulated interval separately
-  (:ref:`methods_angular`), and the error is at round-off.
-* **Null pointer read for analytic spectra.** The workspace size of an
-  analytic (Maxwell, evaporation or Watt) spectrum was computed from the
-  energy tables those spectra do not have. Optimized builds happened to
-  skip the read; the unoptimized coverage build crashed on it.
-
-Earlier comparisons of NDPP with its legacy Fortran version and with
-``pyndpp`` (no longer part of the test suite) found and fixed the Kalbach-Mann
-treatment of zero-width intervals, aliasing of P1 moments of correlated and
-thermal data, the laboratory cosine of two-body scattering for :math:`R <
-1`, and a free-gas convergence check that only watched the P0 moment; each
-has a test above.
 
 Conventions to Know
 +++++++++++++++++++
