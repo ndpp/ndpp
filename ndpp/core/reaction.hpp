@@ -158,8 +158,8 @@ struct DistributionTable {
       return EVAL_OK;
     }
     default: {
-      const Uncorrelated d = uncorrelated.at(Ein, work);
-      if (d.edist.n == 0)
+      const Uncorrelated d = uncorrelated.at(Ein, work, !cm);
+      if (d.edist.n == 0 && d.spectrum.law == AnalyticSpectrum::NONE)
         return EVAL_UNSUPPORTED; // a failed linearization
       double* y = work + uncorrelated.workspace_size();
       if (cm) {

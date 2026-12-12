@@ -678,7 +678,8 @@ GENERAL_EVAPORATION_G = openmc.data.Tabulated1D(
     [0., 0.5, 1.5, 3., 6.], [0., 0.6, 0.4, 0.1, 0.])
 
 
-@pytest.mark.parametrize('edist, pdf', [
+# Analytic spectra and their unnormalized densities
+ANALYTIC_SPECTRA = [
     (openmc.data.MaxwellEnergy(_constant(1.3e6), 1e6),
      lambda E: np.sqrt(E) * np.exp(-E / 1.3e6)),
     (openmc.data.Evaporation(_constant(1.0e6), 1e5),
@@ -696,24 +697,46 @@ GENERAL_EVAPORATION_G = openmc.data.Tabulated1D(
                                     0.),
      lambda E: np.interp(E / 2e5, GENERAL_EVAPORATION_G.x,
                          GENERAL_EVAPORATION_G.y, right=0.)),
-], ids=['maxwell', 'evaporation', 'watt', 'general-evaporation-cut',
-        'general-evaporation'])
+]
+
+
+@pytest.mark.parametrize('edist, pdf', ANALYTIC_SPECTRA,
+                         ids=['maxwell', 'evaporation', 'watt',
+                              'general-evaporation-cut',
+                              'general-evaporation'])
 def test_analytic_spectra(edist, pdf):
     # Isotropic laboratory-frame spectra (ENDF-6 File 5) on 0 <= E' <= Ein - U:
     # each group's P0 moment is its share of the spectrum, and P1 is zero
     Ein = 2e6
     dist = openmc.data.UncorrelatedAngleEnergy(None, edist)
-    edges = np.array([0., 1e4, 2e5, 5e5, 8e5, 1.5e6, 2e7])
+    # The low groups are integrated by quadrature in sqrt(E'), the others in
+    # closed form (or, for general evaporation, as a table)
+    edges = np.array([0., 1e-3, 1., 1e3, 1e4, 2e5, 5e5, 8e5, 1.5e6, 2e7])
     result = evaluate(dist, Ein, edges, 1., order=1, center_of_mass=False)
     hi = Ein - edist.u
     ref = np.array([integrate.quad(pdf, min(lo, hi), min(up, hi),
-                                   epsabs=0., epsrel=1e-12, limit=200)[0]
+                                   epsabs=0., epsrel=1e-13, limit=200)[0]
                     for lo, up in zip(edges[:-1], edges[1:])])
     ref /= ref.sum()
-    # Analytic spectra are tabulated to a relative tolerance of 1e-5
-    assert np.allclose(result[:, 0] / result[:, 0].sum(), ref, rtol=0.,
-                       atol=2e-5)
+    # Every group's probability is exact, to round-off relative to itself
+    prob = result[:, 0] / result[:, 0].sum()
+    assert np.allclose(prob, ref, rtol=1e-12, atol=1e-15)
     assert np.allclose(result[:, 1], 0., atol=1e-15)
+
+
+@pytest.mark.parametrize('edist, pdf', ANALYTIC_SPECTRA[:3],
+                         ids=['maxwell', 'evaporation', 'watt'])
+def test_analytic_spectra_center_of_mass(edist, pdf):
+    # In the center-of-mass frame the spectra are linearized to a relative
+    # tolerance of 1e-5 and integrated as tables (no evaluated data use them
+    # there, but the format allows it)
+    Ein, awr = 2e6, 10.
+    dist = openmc.data.UncorrelatedAngleEnergy(None, edist)
+    edges = CM_EDGES[1]
+    result = evaluate(dist, Ein, edges, awr, order=1)
+    ref = _cm_reference(Ein, awr, pdf, Ein - edist.u,
+                        lambda w, Ep: np.full_like(w, 0.5), edges, 1)
+    assert np.allclose(result / result[:, 0].sum(), ref, rtol=0., atol=2e-5)
 
 
 @pytest.mark.parametrize('angle', [

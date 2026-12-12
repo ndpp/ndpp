@@ -77,11 +77,107 @@ struct KalbachMann {
 };
 
 // ---------------------------------------------------------------------------
+// Analytic spectra: a Maxwell, evaporation or Watt outgoing energy spectrum
+// at one incoming energy (ENDF-6 File 5 laws 7, 9 and 11), on [0, Emax] with
+// Emax = Ein - U. Their integrals from zero have closed forms, so the
+// probability of each outgoing group is exact:
+//
+//   Maxwell      f(E') = sqrt(E') exp(-E'/theta)
+//                F(E') = theta^1.5 [sqrt(pi)/2 erf(sqrt(y)) - sqrt(y) e^-y]
+//   evaporation  f(E') = E' exp(-E'/theta)
+//                F(E') = theta^2 [1 - e^-y (1 + y)]
+//   Watt         f(E') = exp(-E'/a) sinh(sqrt(b E'))
+//                F(E') = a/2 sqrt(pi a b / 4) e^(ab/4) [erf(sqrt(y) - c)
+//                        + erf(sqrt(y) + c)] - a e^-y sinh(sqrt(b E'))
+//
+// with y = E'/theta (or E'/a) and c = sqrt(ab/4). For y < ANALYTIC_SMALL_Y
+// the closed forms lose digits to cancellation (each is a difference of
+// terms much larger than F), so F is integrated there with the 20-point
+// Gauss-Legendre rule in t = sqrt(E'), on which 2 t f(t^2) is a smooth,
+// nearly polynomial function: the rule is exact to round-off.
+
+// Below this y, the spectra are integrated by quadrature instead of the
+// closed forms
+inline constexpr double ANALYTIC_SMALL_Y = 0.1;
+
+struct AnalyticSpectrum {
+  // The same values as AnalyticEnergy::Law
+  enum Law : int { NONE = 0, MAXWELL = 1, EVAPORATION = 2, WATT = 3 };
+  int law {NONE};
+  double theta {0.}; // theta (Maxwell, evaporation) or a (Watt) [eV]
+  double b {0.};     // b (Watt) [1/eV]
+  double Emax {0.};  // top of the outgoing energy domain [eV]
+  double total {0.}; // F(Emax), the normalization
+
+  // Set the parameters at one incoming energy and the normalization
+  NDPP_HD void set(int law_, double theta_, double b_, double Emax_)
+  {
+    law = law_;
+    theta = theta_;
+    b = b_;
+    Emax = dmax(Emax_, 0.);
+    total = integral(Emax);
+  }
+
+  // Unnormalized density f(E')
+  NDPP_HD double shape(double E) const
+  {
+    if (law == MAXWELL)
+      return std::sqrt(E) * std::exp(-E / theta);
+    if (law == EVAPORATION)
+      return E * std::exp(-E / theta);
+    return std::exp(-E / theta) * std::sinh(std::sqrt(b * E));
+  }
+
+  // F(E'), the integral of f from 0 to min(E', Emax)
+  NDPP_HD double integral(double E) const
+  {
+    E = dmin(E, Emax);
+    if (!(E > 0.))
+      return 0.;
+    const double y = E / theta;
+    if (y < ANALYTIC_SMALL_Y) {
+      // F(E) = int_0^sqrt(E) 2 t f(t^2) dt
+      const double h = std::sqrt(E);
+      double sum = 0.;
+      for (int q = 0; q < GL20_X_N; ++q) {
+        const double t = GL20_X[q] * h;
+        sum += GL20_W[q] * 2. * t * shape(t * t);
+      }
+      return sum * h;
+    }
+    if (law == MAXWELL) {
+      const double r = std::sqrt(y);
+      return std::pow(theta, 1.5) *
+             (0.5 * std::sqrt(PI) * std::erf(r) - r * std::exp(-y));
+    }
+    if (law == EVAPORATION)
+      return theta * theta * (1. - std::exp(-y) * (1. + y));
+    const double r = std::sqrt(y);
+    const double ab_4 = 0.25 * theta * b;
+    const double c = std::sqrt(ab_4);
+    return 0.5 * theta * std::sqrt(PI * ab_4) * std::exp(ab_4) *
+             (std::erf(r - c) + std::erf(r + c)) -
+           theta * std::exp(-y) * std::sinh(std::sqrt(b * E));
+  }
+
+  // Probability of an outgoing energy in [lo, hi]
+  NDPP_HD double probability(double lo, double hi) const
+  {
+    if (!(total > 0.) || hi <= lo)
+      return 0.;
+    return (integral(hi) - integral(lo)) / total;
+  }
+};
+
+// ---------------------------------------------------------------------------
 // Uncorrelated: f(E', mu) = f(E') g(mu)
 
 struct Uncorrelated {
   Tabular adist;
   Tabular edist;
+  // Used instead of edist in the lab frame when its law is not NONE
+  AnalyticSpectrum spectrum;
   double Eout_min;
   double Eout_max;
 
@@ -129,7 +225,9 @@ struct Uncorrelated {
         break;
       lo = dmax(Eout_min, lo);
       hi = dmin(Eout_max, hi);
-      const double e = tabular_integral(edist, lo, hi);
+      const double e = spectrum.law != AnalyticSpectrum::NONE
+                         ? spectrum.probability(lo, hi)
+                         : tabular_integral(edist, lo, hi);
       for (int l = 0; l < n_angle; ++l)
         out[g * n_angle + l] = angle[l] * e;
     }

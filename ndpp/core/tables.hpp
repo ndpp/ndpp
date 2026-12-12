@@ -313,10 +313,12 @@ inline constexpr double ANALYTIC_LOW_ENERGY = 1e-5;
 // An analytic outgoing energy distribution (openmc.data.MaxwellEnergy,
 // Evaporation, WattEnergy or GeneralEvaporation) whose parameters are
 // functions of the incoming energy, on the outgoing energy domain
-// [0, Ein - u]. The first three are linearized at each incoming energy to a
-// relative tolerance of ANALYTIC_TOLERANCE; a general evaporation spectrum,
-// g(E'/theta(E)) / theta(E), is already piecewise in E' and is tabulated at
-// the points of g directly.
+// [0, Ein - u]. In the lab frame the first three are integrated over each
+// group in closed form (AnalyticSpectrum); in the center-of-mass frame, which
+// evaluated data do not use for them, they are linearized at each incoming
+// energy to a relative tolerance of ANALYTIC_TOLERANCE. A general
+// evaporation spectrum, g(E'/theta(E)) / theta(E), is already piecewise in
+// E' and is tabulated at the points of g directly.
 struct AnalyticEnergy {
   enum Law : int {
     NONE = 0,
@@ -330,6 +332,12 @@ struct AnalyticEnergy {
   Function1D b;     // b (Watt) [1/eV]
   Tabulated1D g;    // g(x), x = E'/theta (general evaporation)
   double u;         // restriction energy [eV]
+
+  // Whether the spectrum has a closed-form integral (AnalyticSpectrum)
+  NDPP_HD bool has_closed_form() const
+  {
+    return law == MAXWELL || law == EVAPORATION || law == WATT;
+  }
 
   // Doubles of workspace of linearize(): output and stack
   NDPP_HD static std::size_t workspace_size()
@@ -514,8 +522,11 @@ struct UncorrelatedTable {
 
   // The distribution at incoming energy Ein (interpolate_uncorr). Its arrays
   // point into the tables and into work, which needs workspace_size()
-  // doubles and must outlive the returned view.
-  NDPP_HD Uncorrelated at(double Ein, double* work) const
+  // doubles and must outlive the returned view. With lab (lab-frame data
+  // only), a Maxwell, evaporation or Watt spectrum is not linearized: the
+  // distribution carries it as an AnalyticSpectrum, integrated exactly over
+  // each group, and has no edist points.
+  NDPP_HD Uncorrelated at(double Ein, double* work, bool lab = false) const
   {
     const std::size_t na =
       n_angle_energy > 0 ? max_pair_size(adist.offset, n_angle_energy) : 2;
@@ -531,7 +542,12 @@ struct UncorrelatedTable {
     double* a_scratch = ap + na;
 
     Uncorrelated d;
-    if (is_analytic) {
+    const bool exact = lab && analytic.has_closed_form();
+    if (exact) {
+      d.spectrum.set(analytic.law, analytic.theta(Ein),
+        analytic.law == AnalyticEnergy::WATT ? analytic.b(Ein) : 0.,
+        Ein - analytic.u);
+    } else if (is_analytic) {
       // A distribution with no points marks a failed linearization
       d.edist = analytic.linearize(Ein, work);
       if (d.edist.n == 0)
@@ -565,8 +581,13 @@ struct UncorrelatedTable {
       ap[1] = 0.5;
       d.adist = {ax, ap, 2, HISTOGRAM};
     }
-    d.Eout_min = d.edist.x[0];
-    d.Eout_max = d.edist.x[d.edist.n - 1];
+    if (exact) {
+      d.Eout_min = 0.;
+      d.Eout_max = d.spectrum.Emax;
+    } else {
+      d.Eout_min = d.edist.x[0];
+      d.Eout_max = d.edist.x[d.edist.n - 1];
+    }
     return d;
   }
 };

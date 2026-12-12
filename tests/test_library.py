@@ -47,13 +47,11 @@ FREEGAS_CUTOFF = 400.
 # Agreement required with each kind of reference, relative to the total of
 # the compared result (its P0 moments or bins summed over groups):
 # adaptive quadrature references are accurate to about 1e-12 and NDPP's
-# Gauss rules on tabulated intervals to about 1e-11
+# Gauss rules on tabulated intervals and closed-form spectra to about 1e-11
 TOL_QUADRATURE = 1e-9
 # NDPP's free-gas kernel converges to a relative tolerance of 1e-7
 TOL_FREEGAS = 1e-6
-# NDPP tabulates analytic spectra (Maxwell, evaporation, Watt) to a relative
-# tolerance of 1e-5 before integrating them
-TOL_ANALYTIC = 2e-5
+
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +286,7 @@ def _inelastic_reference(name, lib, E, histogram):
             m = np.outer(ref.spectrum(pdf, Emax, EDGES), iso)
             inel += sigma * m
             nu += y * sigma * m
-        return inel, nu, TOL_ANALYTIC
+        return inel, nu, TOL_QUADRATURE
     else:
         raise ValueError(name)
     return _xs(lib, 91, E) * m, _xs(lib, 91, E) * m, TOL_QUADRATURE
@@ -400,11 +398,11 @@ def test_fission_spectra(legendre, libraries):
     for i in _pick(E, [1e-5, 1., 1e6, 2e7]):
         chi_p, chi_d, total = _spectrum_reference(p, libraries['Syn_fission'],
                                                   E[i])
-        assert np.abs(t['prompt_chi'][i] - chi_p).max() < TOL_ANALYTIC
+        assert np.abs(t['prompt_chi'][i] - chi_p).max() < TOL_QUADRATURE
         for d in range(2):
             assert np.abs(t['delayed_chi'][d][i] - chi_d[d]).max() < \
-                TOL_ANALYTIC
-        assert np.abs(t['total_chi'][i] - total).max() < TOL_ANALYTIC
+                TOL_QUADRATURE
+        assert np.abs(t['total_chi'][i] - total).max() < TOL_QUADRATURE
 
 
 def _thermal_reference(name, lib, E, histogram):
@@ -515,14 +513,15 @@ def test_invariants(name, fmt, libraries, request):
         return m.sum(axis=(1, 2)) if histogram else m[:, :, 0].sum(axis=1)
 
     # Elastic (for thermal libraries, all thermal scattering) sums to one;
-    # thermal data end at 4 eV, above which (and, for c_Syn_continuous,
-    # below the first tabulated 1.5e-3 eV) there is nothing
+    # thermal results end at the top of the data (4 eV); below the first
+    # tabulated energy (1.5e-3 eV for c_Syn_continuous) they are zero
     for t in results['temperatures'].values():
         el = t['elastic']
         total = totals(el)
         if name in THERMAL:
             E = t['elastic_energy']
-            inside = (E >= lib.inelastic.xs[f'{T_ROOM}K'].x[0]) & (E <= 4.)
+            assert E[-1] == lib.energy_max
+            inside = E >= lib.inelastic.xs[f'{T_ROOM}K'].x[0]
             assert np.allclose(total[inside], 1., rtol=0., atol=1e-12)
             assert np.all(total[~inside] == 0.)
         else:
