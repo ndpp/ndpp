@@ -153,8 +153,10 @@ kinematics with :math:`10^7` to :math:`2 \times 10^7` histories.
       - :math:`10^{-10}`
     * - Maxwell, evaporation, Watt, general evaporation
       - Quadrature of the closed-form spectra (:ref:`verification_ref_lab`)
-      - Including spectra cut off at :math:`E - U`
-      - :math:`2 \times 10^{-5}`
+      - Including spectra cut off at :math:`E - U` and groups below 1 eV;
+        laboratory and center-of-mass frames
+      - :math:`10^{-12}` relative to each group (laboratory),
+        :math:`2 \times 10^{-5}` (center of mass)
     * - Legendre and mixture angular data
       - Closed form
       - Legendre series, Legendre and uniform mixture
@@ -175,8 +177,10 @@ The tolerances follow from the methods. Quadrature references are accurate
 to about :math:`10^{-12}`, and NDPP's Gauss rules are exact (to round-off)
 for the histogram and linear-linear tables that make up most data, so those
 comparisons are tight. The free-gas kernel converges adaptively to a
-relative tolerance of :math:`10^{-7}`. Analytic spectra are tabulated by NDPP
-to a relative tolerance of :math:`10^{-5}` before integration. Monte Carlo
+relative tolerance of :math:`10^{-7}`. Analytic spectra are integrated in
+closed form in the laboratory frame; in the center-of-mass frame (which
+evaluated data do not use for them) they are tabulated to a relative
+tolerance of :math:`10^{-5}` first, as are Legendre angular data. Monte Carlo
 references carry statistical noise of a few parts in :math:`10^4`.
 
 -----------------------------
@@ -251,13 +255,13 @@ reference (the data are listed in full in :ref:`verification_data`):
       - Evaporation (MT 16, yield 2) and Maxwell (MT 17, yield 3) spectra
       - :ref:`verification_ref_lab`; checks the yield weighting of the
         nu-inelastic matrix
-      - :math:`2 \times 10^{-5}`
+      - :math:`10^{-9}`
     * - ``Syn_fission``
       - Fission: prompt spectrum mixing Watt and Maxwell laws by their
         applicability, :math:`\nu(E)` linear, one Maxwell and one tabulated
         delayed group
       - :ref:`verification_ref_lab`
-      - :math:`2 \times 10^{-5}`
+      - :math:`10^{-9}`
     * - ``c_Syn_coherent``
       - Thermal: coherent elastic (Bragg edges) and skewed discrete
         inelastic
@@ -514,8 +518,9 @@ one. The analytic spectra are written from their ENDF-6 definitions on
     f_{evap}(E') \propto E' e^{-E'/\theta(E)}, \quad
     f_{Watt}(E') \propto e^{-E'/a(E)} \sinh\sqrt{b(E) E'},
 
-and are integrated as written (NDPP tabulates them first;
-:ref:`verification_observed`). The fission spectra combine these as
+and are integrated as written. NDPP instead uses the closed forms of their
+integrals from zero (in the laboratory frame), with a Gauss-Legendre rule in
+:math:`\sqrt{E'}` where those forms lose digits to cancellation. The fission spectra combine these as
 defined in :ref:`methods_chi`: the prompt spectrum is the sum of its
 distributions weighted by their applicabilities :math:`\pi_i(E)`,
 :math:`\chi_p = \sum_i \pi_i \chi_i`, and the total spectrum weights the
@@ -781,13 +786,13 @@ of the result, over the incoming energies compared in
       - :math:`3 \times 10^{-16}`
       - :math:`10^{-9}`
     * - ``Syn_evaporation``
-      - :math:`1.1 \times 10^{-6}`
-      - :math:`1.1 \times 10^{-7}`
-      - :math:`2 \times 10^{-5}`
+      - :math:`4 \times 10^{-16}`
+      - :math:`1 \times 10^{-17}`
+      - :math:`10^{-9}`
     * - ``Syn_fission`` (prompt, delayed, total)
-      - :math:`1.5 \times 10^{-6}`
+      - :math:`3 \times 10^{-16}`
       - (not compared)
-      - :math:`2 \times 10^{-5}`
+      - :math:`10^{-9}`
     * - ``c_Syn_coherent``
       - :math:`1 \times 10^{-16}`
       - :math:`6 \times 10^{-17}`
@@ -804,8 +809,8 @@ of the result, over the incoming energies compared in
 Every comparison with a quadrature reference agrees to within a few
 :math:`10^{-12}`, most to round-off: NDPP's integrals are exact for these
 tables, and the remaining differences are the references' own quadrature
-error. The free-gas kernel and the analytic spectra agree to their
-documented convergence tolerances, with margins of 100 and 10. The
+error. The free-gas kernel agrees to its documented convergence tolerance
+with a margin of 10. The
 tolerances in the tests are kept well above the observed differences so that
 the tests do not fail on another compiler or math library, but far below any
 error that would matter in a transport calculation.
@@ -832,9 +837,6 @@ Known Limits of This Evidence
   laws are tested at the kernel level only.
 * General evaporation data (ENDF law 5) have no OpenMC HDF5 form, so they are
   tested by the kernel tests only.
-* Thermal results are stored on the whole incident-neutron grid, including
-  many zero rows above the data's energy range; this costs space, not
-  accuracy.
 * Real evaluated data are not yet part of the test suite. Trimmed extracts
   of ENDF/B-VII.1 nuclides, with golden outputs, are planned, as is a
   comparison of transport results with NDPP data against continuous-energy
