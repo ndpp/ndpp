@@ -45,7 +45,8 @@ Fission spectra
 
 Thermal scattering
     32 intervals between each pair of neighboring points among the group
-    boundaries and the ends of the tabulated data of each component. For
+    boundaries and the ends of the tabulated data of each component, up to
+    the top of the data (:ref:`methods_thermal`). For
     continuous inelastic data, the tabulated incoming energies, or, with the
     nearest table, the midpoints between them and the next representable
     numbers above the midpoints, where the results jump

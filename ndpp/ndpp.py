@@ -694,16 +694,20 @@ class Ndpp(object):
         # The initial incoming energy grid: _NUM_ENERGY_SUBDIV points in each
         # interval between the ends of the tabulated data and the group
         # boundaries; the C++ driver refines it until the results can be
-        # interpolated linearly to within the tolerance
-        xs_range = [inelastic_xs.x[0], inelastic_xs.x[-1]]
+        # interpolated linearly to within the tolerance. The grid ends at the
+        # top of the data (the larger of energy_max, above which a transport
+        # code does not use the data, and the end of the tabulated cross
+        # sections): above it the results are zero, and are not stored.
+        xs_range = [inelastic_xs.x[0], inelastic_xs.x[-1], lib.energy_max]
         for xs, _ in elastic_parts:
             elastic_Ein = sab_elastic_energies(xs)
             if elastic_Ein is not None:
                 xs_range.append(elastic_Ein[0])
                 xs_range.append(elastic_Ein[-1])
-        Ein_intervals = np.clip(xs_range, self.group_edges[0],
-                                self.group_edges[-1])
-        Ein_intervals = np.unique(np.append(Ein_intervals, self.group_edges))
+        top = min(max(xs_range), self.group_edges[-1])
+        Ein_intervals = np.clip(np.append(xs_range, self.group_edges),
+                                self.group_edges[0], top)
+        Ein_intervals = np.unique(Ein_intervals)
         grids = [np.geomspace(lo, hi, num=_NUM_ENERGY_SUBDIV + 1,
                               endpoint=False)
                  for lo, hi in zip(Ein_intervals[:-1], Ein_intervals[1:])]
