@@ -20,7 +20,7 @@ from openmc.data import K_BOLTZMANN
 import ndpp
 from ndpp import _core
 from ndpp.ndpp import FREEGAS_TOLERANCE
-from ndpp.tables import thermal_table
+from ndpp.tables import compiled_table, thermal_table
 from ndpp.thermal import sab_table_breakpoints
 
 T = 294
@@ -182,35 +182,122 @@ def test_discrete_inelastic(skewed):
     assert np.allclose(result, ref, rtol=1e-12, atol=1e-15)
 
 
-# Continuous inelastic data is integrated once per tabulated incoming
-# energy; these tests give the per-table results directly
+# Continuous inelastic data: three tabulated incoming energies, each with a
+# linear-linear outgoing energy table that scales with the incoming energy,
+# and four equally probable cosines at each outgoing energy
 ENERGY = np.array([1., 2., 4.])
-# Distinct per-table results, indexed by [table, group, order]
-TABLES = np.arange(3 * 2 * 2, dtype=float).reshape(3, 2, 2) + 1.
+FRAC = np.array([0., 0.5, 1., 1.5, 3.])
+SHAPE = np.array([0., 1., 2., 1., 0.])
 XS = openmc.data.Tabulated1D([0.5, 10.], [3., 3.])
+FINE = np.array([0., 0.25, 0.5, 0.8, 1., 1.3, 1.5, 2., 2.5, 3., 4., 5., 6.,
+                 8., 12., 20.])
+# Distinct per-table results for linear interpolation, indexed by [table,
+# group, order]
+TABLES = np.arange(3 * 2 * 2, dtype=float).reshape(3, 2, 2) + 1.
 TWO_GROUPS = np.array([0., 5., 20.])
 
 
-def _continuous(Ein, nearest):
-    table = thermal_table(XS, (ENERGY, TABLES, nearest), True, [], 10.)
+def _continuous_dist():
+    tables, cosines = [], []
+    for E in ENERGY:
+        t = openmc.stats.Tabular(E * FRAC, SHAPE, 'linear-linear')
+        t.normalize()
+        tables.append(t)
+        row = []
+        for j in range(len(FRAC)):
+            d = openmc.stats.Discrete(np.linspace(-0.6, 0.6, 4) + 0.05 * j,
+                                      np.full(4, 0.25))
+            d.c = np.cumsum(d.p)
+            row.append(d)
+        cosines.append(row)
+    return openmc.data.IncoherentInelasticAE(
+        np.array([len(ENERGY)]), np.array([2]), ENERGY, tables, cosines)
+
+
+DIST = _continuous_dist()
+
+
+def _continuous(Ein, nearest, edges=TWO_GROUPS, order=1):
+    table = thermal_table(
+        XS, (ENERGY, TABLES, nearest, compiled_table(DIST)), True, [], 10.)
     return _core.evaluate_thermal(
-        table, Ein, TWO_GROUPS, True, 1, None, AWR, KT, 0.,
+        table, Ein, edges, True, order, None, AWR, KT, 0.,
         FREEGAS_TOLERANCE)
 
 
-@pytest.mark.parametrize('Ein, expected', [
-    (1., 0), (1.5, 0), (1.5000001, 1), (2., 1), (3.2, 2), (4., 2), (9., 2),
-    (0.7, 0)])
-def test_nearest_table(Ein, expected):
-    # As OpenMC samples continuous S(a,b) data: the nearest table, and the
-    # lower one at a midpoint
-    assert np.array_equal(_continuous(Ein, True), 3. * TABLES[expected])
+def _sample_openmc(Ein, n, rng):
+    """Outgoing energies sampled as OpenMC's IncoherentInelasticAE samples
+    them: the nearest table (the lower one at a midpoint, the first below
+    the data and the last above it), an outgoing energy from its
+    linear-linear PDF, and then the shift to Ein."""
+    i = min(max(np.searchsorted(ENERGY, Ein, side='right') - 1, 0),
+            len(ENERGY) - 2)
+    f = (Ein - ENERGY[i]) / (ENERGY[i + 1] - ENERGY[i])
+    near = i + 1 if f > 0.5 else i
+    t = DIST.energy_out[near]
+    x, p, c = t.x, t.p, t.cdf()
+    r = rng.random(n)
+    j = np.minimum(np.searchsorted(c, r, side='right') - 1, len(x) - 2)
+    frac = (p[j + 1] - p[j]) / (x[j + 1] - x[j])
+    with np.errstate(divide='ignore', invalid='ignore'):
+        E = np.where(frac == 0., x[j] + (r - c[j]) / p[j],
+                     x[j] + (np.sqrt(np.maximum(
+                         0., p[j]**2 + 2. * frac * (r - c[j]))) - p[j])
+                     / frac)
+    E_l = ENERGY[near]
+    return np.where(E < 0.5 * E_l, E * (2. * Ein / E_l - 1.),
+                    E + Ein - E_l)
+
+
+@pytest.mark.parametrize('Ein', [0.7, 1., 1.3, 1.5, 1.6, 2., 2.9, 3.2, 4.,
+                                 6.])
+def test_nearest_table(Ein):
+    # Group probabilities against Monte Carlo sampling of the data as
+    # OpenMC samples it, including the shift of the outgoing energy from
+    # the nearest table's incoming energy to Ein
+    rng = np.random.default_rng(12345)
+    n = 2_000_000
+    E = _sample_openmc(Ein, n, rng)
+    counts = np.histogram(E, FINE)[0]
+    ref = counts / counts.sum()
+    sigma = np.sqrt(ref * (1. - ref) / n) + 1e-12
+    result = _continuous(Ein, True, FINE, 0)[:, 0] / 3.
+    assert np.isclose(result.sum(), 1.)
+    assert np.all(np.abs(result - ref) < 5. * sigma + 1e-4 * ref)
+
+
+def test_nearest_table_tabulated():
+    # At a tabulated energy there is no shift: the table's own group
+    # probabilities, from the integral of its linear-linear PDF
+    for i, Ein in enumerate(ENERGY):
+        t = DIST.energy_out[i]
+
+        def cdf(E):
+            # Exact integral of the linear-linear PDF up to E
+            total = 0.
+            for j in range(len(t.x) - 1):
+                a, b = t.x[j], min(t.x[j + 1], E)
+                if b <= a:
+                    break
+                pb = np.interp(b, t.x, t.p)
+                total += 0.5 * (t.p[j] + pb) * (b - a)
+            return total
+
+        cdf = np.array([cdf(E) for E in FINE])
+        result = _continuous(Ein, True, FINE, 0)[:, 0] / 3.
+        assert np.allclose(result, np.diff(cdf) / cdf[-1], rtol=0.,
+                           atol=1e-13)
 
 
 def test_linear_between_tables():
-    assert np.allclose(_continuous(3., False),
-                       3. * 0.5 * (TABLES[1] + TABLES[2]))
-    assert np.allclose(_continuous(2., False), 3. * TABLES[1])
+    def linear(Ein):
+        table = thermal_table(XS, (ENERGY, TABLES, False, None), True, [],
+                              10.)
+        return _core.evaluate_thermal(
+            table, Ein, TWO_GROUPS, True, 1, None, AWR, KT, 0.,
+            FREEGAS_TOLERANCE)
+    assert np.allclose(linear(3.), 3. * 0.5 * (TABLES[1] + TABLES[2]))
+    assert np.allclose(linear(2.), 3. * TABLES[1])
 
 
 def test_breakpoints():
@@ -223,5 +310,5 @@ def test_breakpoints():
     # The result changes table exactly between the two points at a midpoint
     for mid in (1.5, 3.):
         above = np.nextafter(mid, np.inf)
-        assert not np.array_equal(_continuous(mid, True),
-                                  _continuous(above, True))
+        assert not np.allclose(_continuous(mid, True, FINE),
+                               _continuous(above, True, FINE))

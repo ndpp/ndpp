@@ -1,10 +1,9 @@
 // Thermal scattering (S(alpha,beta)) results at an incoming energy.
 //
 // A ThermalTable holds the inelastic data of one temperature, either as
-// discrete equiprobable outgoing energies and cosines or as results already
-// integrated at each tabulated incoming energy (continuous data), and the
-// elastic components (coherent Bragg edges, or incoherent discrete or
-// analytic cosines).
+// discrete equiprobable outgoing energies and cosines or as continuous
+// (correlated) energy-angle tables, and the elastic components (coherent
+// Bragg edges, or incoherent discrete or analytic cosines).
 #pragma once
 
 #include "common.hpp"
@@ -251,11 +250,14 @@ struct ThermalTable {
 
   // Continuous inelastic data: the
   // normalized results at each tabulated incoming energy [eV], indexed by
-  // [table, outgoing group, order or bin]
+  // [table, outgoing group, order or bin], used when interpolating linearly
+  // between tables; and the energy-angle tables themselves, integrated at
+  // each incoming energy when the nearest table is used
   const double* energy;
   const double* tables;
   int n_table;
   bool nearest;
+  CorrelatedTable distribution;
 
   // Elastic components, used below energy_max [eV]
   const ThermalElastic* elastic;
@@ -276,14 +278,25 @@ struct ThermalTable {
     const std::size_t na = static_cast<std::size_t>(s.n_angle());
     // Elastic row and one component's moments, or the discrete cosines
     const std::size_t inel = static_cast<std::size_t>(n_mu);
-    return 2 * na + (m > inel ? m : inel);
+    const std::size_t elastic_size = 2 * na + (m > inel ? m : inel);
+    // A continuous table integrated at Ein: its workspace, the cosine
+    // values of each outgoing energy, and the mapped group boundaries
+    const std::size_t table_size = continuous && nearest
+                                     ? distribution.workspace_size() +
+                                         distribution.max_eout() * na +
+                                         static_cast<std::size_t>(s.n_edges)
+                                     : 0;
+    return elastic_size > table_size ? elastic_size : table_size;
   }
-  NDPP_HD std::size_t int_workspace_size() const { return 0; }
+  NDPP_HD std::size_t int_workspace_size() const
+  {
+    return continuous && nearest ? distribution.int_workspace_size() : 0;
+  }
 
   // Results at Ein into out (n_groups x n_angle values): the sum of the
   // inelastic and elastic components
   NDPP_HD int evaluate(
-    double Ein, const Settings& s, double* work, int*, double* out) const
+    double Ein, const Settings& s, double* work, int* iwork, double* out) const
   {
     const int ng = s.n_groups(), na = s.n_angle(), n = ng * na;
     for (int i = 0; i < n; ++i)
@@ -293,8 +306,16 @@ struct ThermalTable {
     double* part = work + na;
     double* scratch = work + 2 * na;
 
-    const int status = continuous ? inelastic_tables(Ein, s, out)
-                                  : inelastic_discrete(Ein, s, scratch, out);
+    // The inelastic part is written into out before the workspace is used
+    // for the elastic components
+    int status;
+    if (!continuous) {
+      status = inelastic_discrete(Ein, s, scratch, out);
+    } else if (nearest) {
+      status = inelastic_nearest(Ein, s, work, iwork, out);
+    } else {
+      status = inelastic_tables(Ein, s, out);
+    }
     if (status != EVAL_OK || n_elastic == 0)
       return status;
 
@@ -320,8 +341,71 @@ struct ThermalTable {
   }
 
 private:
-  // Continuous inelastic data between the tabulated incoming energies: the
-  // nearest table (as OpenMC samples the data) or a linear interpolation
+  // Continuous inelastic data with the nearest table, as OpenMC samples it
+  // (IncoherentInelasticAE): the outgoing energy E' is sampled from the
+  // table of the tabulated incoming energy E_l nearest to Ein (the lower one
+  // at a midpoint), and then moved to Ein by
+  //
+  //   E = E' + (Ein - E_l)                 for E' >= E_l / 2,
+  //   E = E' (2 Ein / E_l - 1)             for E' <  E_l / 2.
+  //
+  // The two branches meet at E = Ein - E_l / 2, and the map increases with
+  // E' when Ein > E_l / 2 (else the lower branch gives E <= 0, below every
+  // group). So the group probabilities and moments at Ein are those of
+  // table l integrated between the group boundaries mapped back to E'. The
+  // results are normalized so that the P0 moments (or all bins) sum to one,
+  // as the tables of linear interpolation are.
+  NDPP_HD int inelastic_nearest(
+    double Ein, const Settings& s, double* work, int* iwork, double* out) const
+  {
+    const int ng = s.n_groups(), na = s.n_angle(), n = ng * na;
+    long l;
+    if (Ein <= energy[0]) {
+      l = 0;
+    } else if (Ein >= energy[n_table - 1]) {
+      l = n_table - 1;
+    } else {
+      const long i = static_cast<long>(bisect(energy, Ein, 0, n_table)) - 1;
+      const double f = (Ein - energy[i]) / (energy[i + 1] - energy[i]);
+      l = f > 0.5 ? i + 1 : i;
+    }
+    const double E_l = energy[l];
+
+    // The table of E_l, its cosine distributions' values, and the group
+    // boundaries mapped back to E'
+    const Correlated d =
+      distribution.table(static_cast<std::size_t>(l), work, iwork);
+    double* y = work + distribution.workspace_size();
+    double* edges = y + distribution.max_eout() * na;
+    if (s.legendre) {
+      d.adist_moments(na, y);
+    } else {
+      d.adist_bins(s.mus, s.n_mus, y);
+    }
+    const double scale = 2. * Ein / E_l - 1.;
+    const double knee = Ein - 0.5 * E_l;
+    for (int g = 0; g < s.n_edges; ++g) {
+      const double E = s.Eouts[g];
+      edges[g] = (E < knee && scale > 0.) ? E / scale : E - (Ein - E_l);
+    }
+    d.integrate_pieces(edges, s.n_edges, y, na, out);
+
+    const double total =
+      s.legendre ? pairwise_sum(out, ng, na) : pairwise_sum(out, n);
+    if (!(total > 0.)) {
+      for (int k = 0; k < n; ++k)
+        out[k] = 0.;
+      return EVAL_OK;
+    }
+    const double x = tabulated1d_scalar(inelastic_xs, Ein) / total;
+    for (int k = 0; k < n; ++k)
+      out[k] *= x;
+    return EVAL_OK;
+  }
+
+  // Continuous inelastic data between the tabulated incoming energies,
+  // interpolated linearly between the results of the bounding tables (the
+  // legacy Fortran NDPP's treatment)
   NDPP_HD int inelastic_tables(double Ein, const Settings& s, double* out) const
   {
     const int n = s.n_groups() * s.n_angle();
@@ -340,14 +424,8 @@ private:
     const double x = tabulated1d_scalar(inelastic_xs, Ein);
     const double* lo = tables + i * n;
     const double* hi = lo + n;
-    if (nearest) {
-      const double* t = f > 0.5 ? hi : lo;
-      for (int k = 0; k < n; ++k)
-        out[k] = t[k] * x;
-    } else {
-      for (int k = 0; k < n; ++k)
-        out[k] = ((1. - f) * lo[k] + f * hi[k]) * x;
-    }
+    for (int k = 0; k < n; ++k)
+      out[k] = ((1. - f) * lo[k] + f * hi[k]) * x;
     return EVAL_OK;
   }
 

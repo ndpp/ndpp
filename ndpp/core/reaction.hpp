@@ -124,25 +124,39 @@ struct DistributionTable {
       // Kalbach-Mann data is always in the center-of-mass frame
       if (!cm)
         return EVAL_UNSUPPORTED;
-      const KalbachMann d = kalbach_mann.at(Ein, work);
-      integrate_cm(d, Ein, s, out);
+      // The sum of the two bounding tables, each mapped onto the
+      // interpolated domain and weighted by its probability (as OpenMC
+      // samples the data: a mixture of two Kalbach-Mann distributions is
+      // not itself one, so the tables are integrated separately)
+      for (int side = 0; side < 2; ++side) {
+        const KalbachMann d = kalbach_mann.component(Ein, side, work);
+        if (d.edist.n > 0 && has_weight(d.edist))
+          integrate_cm(d, Ein, s, out);
+      }
       return EVAL_OK;
     }
     case CORRELATED: {
       // Discrete cosines are only handled in the lab frame
       if (cm && correlated.mu_type == ADIST_DISCRETE)
         return EVAL_UNSUPPORTED;
-      const Correlated d = correlated.at(Ein, work, iwork);
+      // The sum of the two bounding tables, each mapped onto the
+      // interpolated domain and weighted by its probability, with its own
+      // cosine distributions (as OpenMC samples the data)
       double* y = work + correlated.workspace_size();
-      if (cm) {
-        integrate_cm(d, Ein, s, out);
-      } else {
-        if (s.legendre) {
-          d.adist_moments(na, y);
+      for (int side = 0; side < 2; ++side) {
+        const Correlated d = correlated.component(Ein, side, work, iwork);
+        if (!has_weight(d.edist))
+          continue;
+        if (cm) {
+          integrate_cm(d, Ein, s, out);
         } else {
-          d.adist_bins(s.mus, s.n_mus, y);
+          if (s.legendre) {
+            d.adist_moments(na, y);
+          } else {
+            d.adist_bins(s.mus, s.n_mus, y);
+          }
+          d.integrate_pieces(s.Eouts, s.n_edges, y, na, out);
         }
-        d.integrate_pieces(s.Eouts, s.n_edges, y, na, out);
       }
       return EVAL_OK;
     }
@@ -178,6 +192,17 @@ struct DistributionTable {
   }
 
 private:
+  // Whether a mixture component's density is not all zero (a table of
+  // weight zero is skipped)
+  NDPP_HD static bool has_weight(const Tabular& t)
+  {
+    for (std::size_t k = 0; k < t.n; ++k) {
+      if (t.p[k] != 0.)
+        return true;
+    }
+    return false;
+  }
+
   // Center-of-mass distributions (energyangle.hpp)
   template<class D>
   NDPP_HD static void integrate_cm(

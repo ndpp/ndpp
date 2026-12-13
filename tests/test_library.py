@@ -448,8 +448,18 @@ def _thermal_reference(name, lib, E, histogram):
                                 energy[i] - E):
             i -= 1
         values = [ref.discrete(m, 0.25, **angle) for m in p['mu'][i]]
-        result += inel_xs * ref.lab_correlated(p['eout'][i], p['pout'][i],
-                                               values, EDGES, histogram)
+        # OpenMC moves an outgoing energy E' sampled from that table to E:
+        # E' + (E - E_i) above E_i / 2, E' (2 E / E_i - 1) below. The group
+        # boundaries are mapped back to E' instead
+        E_i = energy[i]
+        scale = 2. * E / E_i - 1.
+        lower = (EDGES < E - 0.5 * E_i) & (scale > 0.)
+        edges = np.where(lower, EDGES / np.where(lower, scale, 1.),
+                         EDGES - (E - E_i))
+        part = ref.lab_correlated(p['eout'][i], p['pout'][i], values, edges,
+                                  histogram)
+        total = part.sum() if histogram else part[:, 0].sum()
+        result += inel_xs * part / total
     else:
         w = np.ones(len(p['frac']))
         if p['skewed']:

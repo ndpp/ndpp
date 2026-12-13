@@ -119,8 +119,9 @@ class Ndpp(object):
         used so all energies are treated with this method.
     thermal_interpolation : {'nearest', 'linear'}, optional
         How continuous S(a,b) inelastic data is treated between its tabulated
-        incoming energies. Each table is integrated once; 'nearest' uses the
-        nearest table, as OpenMC samples this data, and 'linear' interpolates
+        incoming energies. 'nearest' uses the nearest table with its outgoing
+        energies moved to the incoming energy, as OpenMC samples this data;
+        'linear' integrates each table once and interpolates the results
         linearly between the bracketing tables. Defaults to 'nearest'.
     minimum_relative_threshold : float, optional
         The minimum threshold for which outgoing data will be included in the
@@ -198,8 +199,9 @@ class Ndpp(object):
         Multiplier of temperature in which the free-gas kernel is applied.
     thermal_interpolation : {'nearest', 'linear'}
         How continuous S(a,b) inelastic data is treated between its tabulated
-        incoming energies. Each table is integrated once; 'nearest' uses the
-        nearest table, as OpenMC samples this data, and 'linear' interpolates
+        incoming energies. 'nearest' uses the nearest table with its outgoing
+        energies moved to the incoming energy, as OpenMC samples this data;
+        'linear' integrates each table once and interpolates the results
         linearly between the bracketing tables.
     minimum_relative_threshold : float
         The minimum threshold for which outgoing data will be included in the
@@ -733,15 +735,22 @@ class Ndpp(object):
             thermal_args = (Eout_data, mu_data, wgt)
             continuous = False
         else:
-            # Continuous (correlated) representation: each tabulated incoming
-            # energy is integrated once, as IncidentNeutron data is; other
-            # incoming energies use those results
+            # Continuous (correlated) representation. With the nearest table
+            # (as OpenMC samples the data), the table nearest to each
+            # incoming energy is integrated there, with the outgoing energy
+            # moved to that incoming energy as OpenMC moves it; with linear
+            # interpolation, each tabulated incoming energy is integrated
+            # once and the results are interpolated
             energy = np.asarray(inelastic_dist.energy, dtype=float)
-            with self._outgoing_edges():
-                tables = self._sab_tables(inelastic_dist, energy, kT,
-                                          mu_bins)
             nearest = (self.thermal_interpolation == 'nearest')
-            thermal_args = (energy, tables, nearest)
+            if nearest:
+                tables = np.zeros(0)
+            else:
+                with self._outgoing_edges():
+                    tables = self._sab_tables(inelastic_dist, energy, kT,
+                                              mu_bins)
+            thermal_args = (energy, tables, nearest,
+                            compiled_table(inelastic_dist))
             continuous = True
 
             # The incoming energy grid must hold the kinks or jumps between

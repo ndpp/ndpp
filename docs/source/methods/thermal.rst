@@ -107,13 +107,32 @@ Continuous Form
 The continuous form is a correlated energy-angle distribution in the
 laboratory frame, with an outgoing energy distribution at each tabulated
 incoming energy and a set of discrete cosines at each of its outgoing
-energies. NDPP integrates each tabulated incoming energy once, as described
-in :ref:`methods_continuum`, and normalizes the result. Between the tabulated
-incoming energies, it uses the results of the nearest table (the default,
-which is how a Monte Carlo code samples these data) or interpolates linearly
-between the two tables on either side, as the ``thermal_interpolation``
-setting selects. The result is then multiplied by the inelastic cross
-section.
+energies. Between the tabulated incoming energies, NDPP either uses the
+nearest table (the default, which is how a Monte Carlo code samples these
+data) or interpolates linearly between the results of the two tables on
+either side, as the ``thermal_interpolation`` setting selects.
+
+With the nearest table, a Monte Carlo code samples :math:`E'` from the table
+of the tabulated incoming energy :math:`E_l` nearest to :math:`E` (the lower
+one at a midpoint) and then moves it to :math:`E`:
+
+.. math::
+    :label: sab-shift
+
+    E_{out} = \begin{cases}
+      E' + (E - E_l), & E' \ge E_l / 2, \\
+      E' \, (2E / E_l - 1), & E' < E_l / 2.
+    \end{cases}
+
+The two branches meet at :math:`E_{out} = E - E_l/2`, and the map increases
+with :math:`E'` when :math:`E > E_l/2` (otherwise the lower branch gives
+:math:`E_{out} \le 0`, below every group). NDPP therefore integrates table
+:math:`l` at each incoming energy :math:`E`, as described in
+:ref:`methods_continuum`, between the group boundaries mapped back to
+:math:`E'` through :eq:`sab-shift`, and normalizes the result. With linear
+interpolation, each tabulated incoming energy is integrated once, without a
+shift, and the normalized results are interpolated. In both cases the result
+is then multiplied by the inelastic cross section.
 
 The result of the nearest table jumps at the midpoints between tabulated
 incoming energies, and the linearly interpolated one has kinks at the

@@ -103,6 +103,70 @@ NDPP_HD inline std::size_t energy_interval(
 }
 
 //==============================================================================
+// Mixture components
+//==============================================================================
+
+// One of the two tables that bound an incoming energy, as a component of
+// their unit-base mixture. OpenMC samples data tabulated in incoming energy
+// (continuous tabular, Kalbach-Mann and correlated) by choosing the lower
+// table with probability 1 - f or the upper one with probability f, sampling
+// the outgoing energy E' (and cosine) from that table, and mapping E'
+// linearly from the table's domain [a_l, b_l] onto the interpolated domain
+// [E_1, E_K] = (1 - f) [a_i, b_i] + f [a_i+1, b_i+1]. The distribution at Ein
+// is therefore exactly the sum of the two tables, each mapped onto [E_1,
+// E_K] with its density scaled by b_l - a_l over E_K - E_1 and by its
+// probability; the cosine distributions (or Kalbach-Mann parameters) at each
+// mapped outgoing energy are the table's own.
+struct MixtureComponent {
+  std::size_t l; // table index
+  double weight; // probability of the table, 1 - f or f
+  double E_1;    // interpolated domain
+  double E_K;
+};
+
+// The component on side (0 lower, 1 upper) of the incoming energy interval
+// holding Ein, for tables tabulated at energy with outgoing energy densities
+// edist
+NDPP_HD inline MixtureComponent mixture_component(const double* energy,
+  std::size_t n_energy, const TabularSet& edist, double Ein, int side)
+{
+  const std::size_t i = energy_interval(energy, n_energy, Ein);
+  const double f = interpolation_factor(Ein, energy[i], energy[i + 1]);
+  const Tabular lo = edist[i], hi = edist[i + 1];
+  MixtureComponent c;
+  c.l = i + static_cast<std::size_t>(side);
+  c.weight = side == 0 ? 1. - f : f;
+  c.E_1 = (1. - f) * lo.x[0] + f * hi.x[0];
+  c.E_K = (1. - f) * lo.x[lo.n - 1] + f * hi.x[hi.n - 1];
+  return c;
+}
+
+// Map a table's outgoing energies x (n points, in place) from its own domain
+// onto [c.E_1, c.E_K], scaling its density p (in place; may be null) so that
+// it integrates to c.weight times its integral. Also maps the n_extra points
+// of extra (in place; may be null) with the same map. A table or domain of
+// zero width is left on its own domain, only weighted.
+NDPP_HD inline void map_component(const MixtureComponent& c, double* x,
+  double* p, std::size_t n, double* extra = nullptr, std::size_t n_extra = 0)
+{
+  const double x0 = x[0];
+  const double width = x[n - 1] - x0;
+  const double new_width = c.E_K - c.E_1;
+  const bool mapped = width > 0. && new_width > 0.;
+  const double scale = mapped ? new_width / width : 1.;
+  if (mapped) {
+    for (std::size_t k = 0; k < n; ++k)
+      x[k] = c.E_1 + (x[k] - x0) * scale;
+    for (std::size_t k = 0; k < n_extra; ++k)
+      extra[k] = c.E_1 + (extra[k] - x0) * scale;
+  }
+  if (p) {
+    for (std::size_t k = 0; k < n; ++k)
+      p[k] *= c.weight / scale;
+  }
+}
+
+//==============================================================================
 // Kalbach-Mann
 //==============================================================================
 
@@ -129,7 +193,45 @@ struct KalbachMannTable {
   // interpolation between the bounding tables (interpolate_kalbach). Its
   // arrays point into work, which needs workspace_size() doubles and must
   // outlive the returned view.
+  // This single interpolated distribution approximates the cosine
+  // distributions between the tables; integration uses the exact mixture of
+  // the two tables instead (component()).
   NDPP_HD KalbachMann at(double Ein, double* work) const
+  {
+    const std::size_t i = energy_interval(energy, n_energy, Ein);
+    const double f = interpolation_factor(Ein, energy[i], energy[i + 1]);
+    // The tabulated functions are interpolated without the guard against a
+    // zero-width incoming energy interval
+    const double f1 = (Ein - energy[i]) / (energy[i + 1] - energy[i]);
+    return build(i, i + 1, f, f1, work);
+  }
+
+  // Component side (0 lower, 1 upper) of the mixture of the two tables that
+  // bound Ein (MixtureComponent): the table mapped onto the interpolated
+  // domain, its density weighted by its probability. The distribution at
+  // Ein is the sum of the two components, which is how OpenMC samples it.
+  // Uses work as at() does.
+  NDPP_HD KalbachMann component(double Ein, int side, double* work) const
+  {
+    const MixtureComponent c =
+      mixture_component(energy, n_energy, edist, Ein, side);
+    KalbachMann d = build(c.l, c.l, 0., 0., work);
+    const std::size_t ne = max_pair_size(edist.offset, n_energy);
+    double* ex = work;
+    double* ep = ex + ne;
+    double* sx = ep + ne;
+    map_component(c, ex, ep, d.edist.n, sx, d.slope.n);
+    d.Eout_min = ex[0];
+    d.Eout_max = ex[d.edist.n - 1];
+    return d;
+  }
+
+private:
+  // Unit-base interpolation between tables i_lo and i_hi with factors f
+  // (densities) and f1 (slope and precompound fraction); with i_lo == i_hi,
+  // a copy of that table
+  NDPP_HD KalbachMann build(
+    std::size_t i_lo, std::size_t i_hi, double f, double f1, double* work) const
   {
     const std::size_t ne = max_pair_size(edist.offset, n_energy);
     const std::size_t ns = max_pair_size(slope.offset, n_energy);
@@ -140,21 +242,16 @@ struct KalbachMannTable {
     double* px = sy + ns;
     double* py = px + ns;
     double* scratch = py + ns;
-
-    const std::size_t i = energy_interval(energy, n_energy, Ein);
-    const double f = interpolation_factor(Ein, energy[i], energy[i + 1]);
-    // The tabulated functions are interpolated without the guard against a
-    // zero-width incoming energy interval
-    const double f1 = (Ein - energy[i]) / (energy[i + 1] - energy[i]);
+    const std::size_t i = i_lo;
 
     const Tabular e_lo = edist[i];
     const std::size_t n_e =
-      interpolate_tabular_unit_base(e_lo, edist[i + 1], f, ex, ep, scratch);
+      interpolate_tabular_unit_base(e_lo, edist[i_hi], f, ex, ep, scratch);
     const Tabulated1D s_lo = slope[i];
-    const std::size_t n_s = interpolate_tabulated1d_unit_base(
-      s_lo, slope[i + 1], f1, sx, sy, scratch);
+    const std::size_t n_s =
+      interpolate_tabulated1d_unit_base(s_lo, slope[i_hi], f1, sx, sy, scratch);
     interpolate_tabulated1d_unit_base(
-      precompound[i], precompound[i + 1], f1, px, py, scratch);
+      precompound[i], precompound[i_hi], f1, px, py, scratch);
 
     KalbachMann d;
     d.edist = {ex, ep, n_e, e_lo.interpolation};
@@ -208,7 +305,48 @@ struct CorrelatedTable {
   // The distribution at incoming energy Ein (interpolate_corr). Its arrays
   // point into work and iwork, which need workspace_size() doubles and
   // int_workspace_size() ints and must outlive the returned view.
+  // This single interpolated distribution approximates the cosine
+  // distributions between the tables; integration uses the exact mixture of
+  // the two tables instead (component()).
   NDPP_HD Correlated at(double Ein, double* work, int* iwork) const
+  {
+    const std::size_t i = energy_interval(energy, n_energy, Ein);
+    return build(i, i + 1, interpolation_factor(Ein, energy[i], energy[i + 1]),
+      work, iwork);
+  }
+
+  // Table l as it is tabulated (no interpolation). Uses work and iwork as
+  // at() does.
+  NDPP_HD Correlated table(std::size_t l, double* work, int* iwork) const
+  {
+    return build(l, l, 0., work, iwork);
+  }
+
+  // Component side (0 lower, 1 upper) of the mixture of the two tables that
+  // bound Ein (MixtureComponent): the table mapped onto the interpolated
+  // domain, its density weighted by its probability, with its own cosine
+  // distributions. The distribution at Ein is the sum of the two
+  // components, which is how OpenMC samples it. Uses work and iwork as at()
+  // does.
+  NDPP_HD Correlated component(
+    double Ein, int side, double* work, int* iwork) const
+  {
+    const MixtureComponent c =
+      mixture_component(energy, n_energy, edist, Ein, side);
+    Correlated d = build(c.l, c.l, 0., work, iwork);
+    double* ex = work;
+    double* ep = ex + max_eout();
+    map_component(c, ex, ep, d.edist.n);
+    d.Eout_min = ex[0];
+    d.Eout_max = ex[d.edist.n - 1];
+    return d;
+  }
+
+private:
+  // Unit-base interpolation between tables i_lo and i_hi with factor f; with
+  // i_lo == i_hi, a copy of that table
+  NDPP_HD Correlated build(std::size_t i_lo, std::size_t i_hi, double f,
+    double* work, int* iwork) const
   {
     const std::size_t ne = max_eout(), na = max_adist_points();
     double* ex = work;
@@ -225,9 +363,8 @@ struct CorrelatedTable {
     int* dims = interps + ne;
 
     // Outgoing energy density
-    const std::size_t i = energy_interval(energy, n_energy, Ein);
-    const double f = interpolation_factor(Ein, energy[i], energy[i + 1]);
-    const Tabular e_lo = edist[i], e_hi = edist[i + 1];
+    const std::size_t i = i_lo;
+    const Tabular e_lo = edist[i], e_hi = edist[i_hi];
     const std::size_t n_e =
       interpolate_tabular_unit_base(e_lo, e_hi, f, ex, ep, scratch);
 
@@ -244,7 +381,7 @@ struct CorrelatedTable {
       const std::size_t j_lo = energy_interval(e_lo.x, e_lo.n, E_lo);
       const std::size_t j_hi = energy_interval(e_hi.x, e_hi.n, E_hi);
       const std::size_t m_lo = mu_offset[i] + j_lo;
-      const std::size_t m_hi = mu_offset[i + 1] + j_hi;
+      const std::size_t m_hi = mu_offset[i_hi] + j_hi;
 
       // Cosine distribution there in each table, then between the tables
       double* x = ax + k * na;

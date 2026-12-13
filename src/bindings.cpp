@@ -794,16 +794,18 @@ private:
 // ndpp::ThermalTable). Discrete inelastic data gives Eout_data (flattened
 // [incoming energy, outgoing energy]), mu_data (flattened [incoming energy,
 // outgoing energy, cosine]) and wgt; continuous data gives the tabulated
-// energies and the flattened [table, group, order or bin] results.
+// energies, the flattened [table, group, order or bin] results (used for
+// linear interpolation between tables) and, for the nearest table, the
+// CorrelatedTable of the data.
 class ThermalTable {
 public:
   ThermalTable(const OwnedTabulated1D& inelastic_xs, bool continuous,
     const Array1D& Eout_data, const Array1D& mu_data, const Array1D& wgt,
     int n_mu, const Array1D& energy, const Array1D& tables, bool nearest,
-    nb::list elastic, double energy_max)
+    nb::object distribution, nb::list elastic, double energy_max)
     : xs_(inelastic_xs), a_(to_vector(Eout_data)), b_(to_vector(mu_data)),
       c_(to_vector(wgt)), d_(to_vector(energy)), e_(to_vector(tables)),
-      elastic_(elastic)
+      distribution_(distribution), elastic_(elastic)
   {
     t_.inelastic_xs = xs_.view();
     t_.continuous = continuous;
@@ -816,6 +818,16 @@ public:
       t_.tables = e_.data();
       t_.n_table = static_cast<int>(d_.size());
       t_.nearest = nearest;
+      if (nearest) {
+        if (!nb::isinstance<CorrelatedTable>(distribution))
+          throw std::invalid_argument("the nearest table needs the "
+                                      "CorrelatedTable of the data");
+        const auto& c = nb::cast<const CorrelatedTable&>(distribution).view();
+        if (c.n_energy != d_.size())
+          throw std::invalid_argument("the CorrelatedTable must have the "
+                                      "tabulated incoming energies");
+        t_.distribution = c;
+      }
     } else {
       const std::size_t n_eout = c_.size();
       if (ne < 2 || n_eout == 0 || n_mu < 1 || a_.size() != ne * n_eout ||
@@ -846,6 +858,7 @@ public:
 private:
   OwnedTabulated1D xs_;
   std::vector<double> a_, b_, c_, d_, e_;
+  nb::object distribution_;
   nb::list elastic_;
   std::vector<ndpp::ThermalElastic> parts_;
   ndpp::ThermalTable t_ {};
@@ -1300,11 +1313,11 @@ NB_MODULE(_core, m)
       nb::rv_policy::take_ownership);
   nb::class_<ThermalTable>(m, "ThermalTable")
     .def(nb::init<const OwnedTabulated1D&, bool, const Array1D&, const Array1D&,
-           const Array1D&, int, const Array1D&, const Array1D&, bool, nb::list,
-           double>(),
+           const Array1D&, int, const Array1D&, const Array1D&, bool,
+           nb::object, nb::list, double>(),
       "inelastic_xs"_a, "continuous"_a, "Eout_data"_a, "mu_data"_a, "wgt"_a,
-      "n_mu"_a, "energy"_a, "tables"_a, "nearest"_a, "elastic"_a,
-      "energy_max"_a);
+      "n_mu"_a, "energy"_a, "tables"_a, "nearest"_a, "distribution"_a.none(),
+      "elastic"_a, "energy_max"_a);
   m.def("evaluate_thermal", &evaluate_table<ThermalTable>, "thermal"_a, "Ein"_a,
     "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a,
     "freegas_cutoff"_a, "freegas_tolerance"_a);

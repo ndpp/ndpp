@@ -671,10 +671,13 @@ def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
         energies indexed by [incoming energy, outgoing energy], cosines by
         [incoming energy, outgoing energy, cosine], and the weight of each
         outgoing energy and cosine; for continuous data, (tabulated
-        energies, tables, nearest): the normalized results of each tabulated
-        incoming energy, indexed by [table, outgoing group, order or bin],
-        and whether the nearest table is used between them (else linear
-        interpolation)
+        energies, tables, nearest, distribution): the normalized results of
+        each tabulated incoming energy, indexed by [table, outgoing group,
+        order or bin], whether the nearest table is used between them (else
+        linear interpolation of the results), and the
+        :class:`ndpp._core.CorrelatedTable` of the data (needed for the
+        nearest table, which is integrated at each incoming energy with
+        OpenMC's shift of the outgoing energy; may be None otherwise)
     continuous : bool
         Whether the inelastic data is continuous
     elastic_parts : list of 2-tuple
@@ -700,7 +703,7 @@ def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
     elastic = [thermal_elastic(xs, dist) for xs, dist in elastic_parts]
     empty = np.zeros(0)
     if continuous:
-        energy, tables, nearest = inelastic_args
+        energy, tables, nearest, distribution = inelastic_args
         tables = np.asarray(tables, dtype=np.float64)
         if len(energy) < 2:
             raise UnsupportedDataError(
@@ -709,8 +712,8 @@ def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
         return _core.ThermalTable(
             _tabulated1d(inelastic_xs), True, empty, empty, empty, 1,
             as_float64(energy),
-            np.ascontiguousarray(tables.ravel()), bool(nearest), elastic,
-            float(energy_max))
+            np.ascontiguousarray(tables.ravel()), bool(nearest),
+            distribution, elastic, float(energy_max))
     Eout_data, mu_data, wgt = (np.asarray(a, dtype=np.float64)
                                for a in inelastic_args)
     if Eout_data.ndim != 2 or mu_data.ndim != 3 or \
@@ -724,4 +727,5 @@ def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
         _tabulated1d(inelastic_xs), False,
         np.ascontiguousarray(Eout_data.ravel()),
         np.ascontiguousarray(mu_data.ravel()), np.ascontiguousarray(wgt),
-        mu_data.shape[2], empty, empty, False, elastic, float(energy_max))
+        mu_data.shape[2], empty, empty, False, None, elastic,
+        float(energy_max))

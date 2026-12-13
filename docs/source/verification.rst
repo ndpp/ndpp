@@ -165,6 +165,14 @@ kinematics with :math:`10^7` to :math:`2 \times 10^7` histories.
       - Exact integrals of the interpolated table
       - Several maximum outgoing energies
       - :math:`10^{-14}`
+    * - Tables of different widths between incoming energies
+        (``test_unitbase.py``)
+      - Exact mixture of the two tables mapped onto the interpolated domain
+        (how OpenMC samples them): closed-form group integrals, or each
+        mapped Kalbach-Mann table integrated on its own
+      - Continuous tabular (linear-linear, histogram), correlated (P1),
+        Kalbach-Mann (P0-P2); three interpolation factors
+      - :math:`10^{-12}`
     * - Thermal: coherent and incoherent elastic, discrete inelastic,
         interpolation between tables
       - Sums over Bragg edges and discrete points, quadrature of the
@@ -568,9 +576,13 @@ goes to the group that holds :math:`E`.
   and keep their cosines fixed, so interpolating between tabulated energies
   is exact and the reference is an exact sum at any :math:`E`.
 * **Continuous incoherent inelastic:** the tables of the tabulated
-  incoming energy nearest :math:`E` apply (how OpenMC samples these data,
-  NDPP's default); within them, each outgoing energy has its own discrete
-  cosines, applied as in correlated laboratory-frame data.
+  incoming energy :math:`E_l` nearest :math:`E` apply, with the outgoing
+  energy moved from :math:`E_l` to :math:`E` by :eq:`sab-shift` (how OpenMC
+  samples these data, NDPP's default); the reference maps the group
+  boundaries back through that shift. Within the table, each outgoing energy
+  has its own discrete cosines, applied as in correlated laboratory-frame
+  data. A separate test compares the group probabilities with
+  :math:`2 \times 10^6` outgoing energies sampled with OpenMC's algorithm.
 
 The end-to-end reference adds the elastic and inelastic parts weighted by
 their cross sections and normalizes the sum to one.
