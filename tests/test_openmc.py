@@ -42,7 +42,6 @@ import pytest
 import openmc
 import openmc.data
 import openmc.mgxs
-from openmc.data import K_BOLTZMANN
 
 import ndpp
 
@@ -288,7 +287,8 @@ def test_first_collision(case, data_library, tmp_path):
     if STR_T not in lib.temperatures:
         pytest.skip(f'{case.nuclide} has no data at {STR_T}')
     groups = openmc.mgxs.EnergyGroups(EDGES.copy())
-    kT = T * K_BOLTZMANN
+    # The evaluation's own temperature: '294K' is 293.6 K in ENDF/B-VII.1
+    kT = lib.kTs[lib.temperatures.index(STR_T)]
 
     n = ndpp.Ndpp(case.nuclide, None, True, groups, 'legendre', ORDER,
                   kTs=[kT], num_threads=threads,
@@ -298,9 +298,10 @@ def test_first_collision(case, data_library, tmp_path):
     if case.sab is not None:
         sab = openmc.data.ThermalScattering.from_hdf5(
             _path(data_library, case.sab, 'thermal'))
+        kT_sab = sab.kTs[sab.temperatures.index(STR_T)]
         n_sab = ndpp.Ndpp(case.sab, None, False,
                           openmc.mgxs.EnergyGroups(EDGES.copy()), 'legendre',
-                          ORDER, kTs=[kT], num_threads=threads,
+                          ORDER, kTs=[kT_sab], num_threads=threads,
                           minimum_relative_threshold=0., library=sab,
                           verbosity=0)
         n_sab.process()
