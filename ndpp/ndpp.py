@@ -735,22 +735,14 @@ class Ndpp(object):
             thermal_args = (Eout_data, mu_data, wgt)
             continuous = False
         else:
-            # Continuous (correlated) representation. With the nearest table
-            # (as OpenMC samples the data), the table nearest to each
-            # incoming energy is integrated there, with the outgoing energy
-            # moved to that incoming energy as OpenMC moves it; with linear
-            # interpolation, each tabulated incoming energy is integrated
-            # once and the results are interpolated
+            # Continuous (correlated) representation, integrated at each
+            # incoming energy as OpenMC samples it: the nearest table with
+            # its outgoing energies moved to the incoming energy, or (linear
+            # interpolation) the results of the two bounding tables
+            # interpolated linearly
             energy = np.asarray(inelastic_dist.energy, dtype=float)
             nearest = (self.thermal_interpolation == 'nearest')
-            if nearest:
-                tables = np.zeros(0)
-            else:
-                with self._outgoing_edges():
-                    tables = self._sab_tables(inelastic_dist, energy, kT,
-                                              mu_bins)
-            thermal_args = (energy, tables, nearest,
-                            compiled_table(inelastic_dist))
+            thermal_args = (energy, nearest, compiled_table(inelastic_dist))
             continuous = True
 
             # The incoming energy grid must hold the kinks or jumps between
@@ -762,39 +754,6 @@ class Ndpp(object):
         table = thermal_table(inelastic_xs, thermal_args, continuous,
                               elastic_parts, lib.energy_max)
         return table, Ein_grid
-
-    def _sab_tables(self, dist, energy, kT, mu_bins):
-        """Integrate continuous S(a,b) inelastic data at each tabulated
-        incoming energy (:func:`ndpp._core.integrate_tables`).
-
-        Parameters
-        ----------
-        dist : openmc.data.IncoherentInelasticAE
-            Inelastic distribution
-        energy : numpy.ndarray of float
-            Tabulated incoming energies in eV
-        kT : float
-            Temperature of the moderator in eV
-        mu_bins : numpy.ndarray of float or None
-            Cosine bin boundaries for the histogram representation
-
-        Returns
-        -------
-        numpy.ndarray of float
-            Normalized results at each energy, indexed by [table, outgoing
-            group, order or angular bin]
-
-        """
-        table = compiled_table(dist)
-        fmt = self.scatter_format
-        order = self.order if fmt == 'legendre' else 0
-        return self._run_section(
-            _core.integrate_tables, 'thermal inelastic scattering', table,
-            as_float64(energy), False, 0.,
-            max(self.num_threads, 1),
-            as_float64(self.group_edges),
-            fmt == 'legendre', order, mu_bins,
-            self.library.atomic_weight_ratio, kT, 0., FREEGAS_TOLERANCE)
 
     def _run_section(self, run, what, *args):
         """Run a C++ section driver, naming the library and the section in

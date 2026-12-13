@@ -81,6 +81,85 @@ def discrete(cosines, weights, order=None, mus=None):
     return np.bincount(k, weights, minlength=len(mus) - 1)
 
 
+def smear_widths(cosines):
+    """Widths over which OpenMC smears each of a set of equiprobable sorted
+    discrete thermal cosines (IncoherentElasticAEDiscrete and
+    IncoherentInelasticAE): the smaller of the distances to its neighbors,
+    with -1 - (mu_0 + 1) and 1 + (1 - mu_last) standing in for the missing
+    neighbors of the first and last cosines"""
+    mu = np.asarray(cosines, float)
+    left = np.diff(np.concatenate(([-2. - mu[0]], mu)))
+    right = np.diff(np.concatenate((mu, [2. - mu[-1]])))
+    return np.minimum(left, right)
+
+
+def smeared(cosines, weights, order=None, mus=None):
+    """Legendre moments or cosine bin sums of equiprobable discrete cosines
+    each smeared uniformly over [mu - h/2, mu + h/2] (smear_widths), with
+    the given weights; integrals of the Legendre polynomials in closed
+    form"""
+    mu = np.asarray(cosines, float)
+    w = np.broadcast_to(np.asarray(weights, float), mu.shape)
+    h = smear_widths(mu)
+    a, b = mu - 0.5 * h, mu + 0.5 * h
+    if mus is None:
+        out = np.zeros(order + 1)
+        for n in range(order + 1):
+            c = np.zeros(n + 1)
+            c[n] = 1.
+            P = np.polynomial.legendre.legint(c)
+            values = np.where(
+                h > 0., (np.polynomial.legendre.legval(b, P) -
+                         np.polynomial.legendre.legval(a, P)) /
+                np.where(h > 0., h, 1.), eval_legendre(n, mu))
+            out[n] = np.sum(w * values)
+        return out
+    mus = np.asarray(mus, float)
+    overlap = np.clip(np.minimum(b[:, None], mus[None, 1:]) -
+                      np.maximum(a[:, None], mus[None, :-1]), 0., None)
+    return np.sum(w[:, None] * overlap / h[:, None], axis=0)
+
+
+def thermal_continuous(ex, ep, cosines, edges, order=None, mus=None):
+    """Continuous S(a,b) inelastic data at one tabulated incoming energy, as
+    OpenMC samples it (IncoherentInelasticAE): an outgoing energy from the
+    linear-linear density (ex, ep), with f its fraction of the probability
+    of its interval [ex_j, ex_j+1]; then one of the equiprobable cosines,
+    interpolated between those of ex_j and ex_j+1 (cosines[j], cosines[j +
+    1]) with f, and smeared (smeared). Each group is integrated over f with
+    SciPy's adaptive quad_vec. Outgoing energies are those of the table
+    (callers shift the group edges instead)."""
+    ex, ep = np.asarray(ex, float), np.asarray(ep, float)
+    n_values = order + 1 if mus is None else len(mus) - 1
+    result = np.zeros((len(edges) - 1, n_values))
+    for j in range(len(ex) - 1):
+        x0, x1, p0, p1 = ex[j], ex[j + 1], ep[j], ep[j + 1]
+        dc = 0.5 * (p0 + p1) * (x1 - x0)
+        if dc <= 0.:
+            continue
+        slope = (p1 - p0) / (x1 - x0)
+        lo_mu = np.asarray(cosines[j], float)
+        hi_mu = np.asarray(cosines[j + 1], float)
+        n = len(lo_mu)
+
+        def integrand(f):
+            return smeared((1. - f) * lo_mu + f * hi_mu, 1. / n, order, mus)
+
+        def frac(E):
+            t = E - x0
+            return (p0 * t + 0.5 * slope * t * t) / dc
+
+        for g in range(len(edges) - 1):
+            a, b = max(edges[g], x0), min(edges[g + 1], x1)
+            if b <= a:
+                continue
+            value, _ = integrate.quad_vec(integrand, frac(a), frac(b),
+                                          epsabs=1e-14, epsrel=1e-12,
+                                          limit=5000)
+            result[g] += dc * value
+    return result
+
+
 def group_of(E, edges):
     """Index of the group holding energy E"""
     return int(np.clip(np.searchsorted(edges, E, side='right') - 1, 0,

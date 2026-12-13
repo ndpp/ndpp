@@ -315,13 +315,6 @@ struct CorrelatedTable {
       work, iwork);
   }
 
-  // Table l as it is tabulated (no interpolation). Uses work and iwork as
-  // at() does.
-  NDPP_HD Correlated table(std::size_t l, double* work, int* iwork) const
-  {
-    return build(l, l, 0., work, iwork);
-  }
-
   // Component side (0 lower, 1 upper) of the mixture of the two tables that
   // bound Ein (MixtureComponent): the table mapped onto the interpolated
   // domain, its density weighted by its probability, with its own cosine
