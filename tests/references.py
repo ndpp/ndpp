@@ -410,11 +410,30 @@ def spectrum(energy_pdf, Emax, edges, breaks=()):
     return eg / eg.sum()
 
 
+def cdf_midpoints(ex, ep):
+    """Outgoing energy in each interval of linear-linear data (ex, ep) below
+    which half of the interval's probability lies (found by bisection):
+    where OpenMC switches from the cosine distribution of the interval's
+    lower point to that of its upper point (the one nearer in the CDF)"""
+    mids = []
+    for j in range(len(ex) - 1):
+        x0, x1, p0, p1 = ex[j], ex[j + 1], ep[j], ep[j + 1]
+
+        def below(x):
+            return 0.5 * (2. * p0 + (p1 - p0) * (x - x0) / (x1 - x0)) * \
+                (x - x0)
+        half = 0.5 * below(x1)
+        mids.append(optimize.brentq(lambda x: below(x) - half, x0, x1,
+                                    xtol=1e-14 * x1) if half > 0.
+                    else 0.5 * (x0 + x1))
+    return np.array(mids)
+
+
 def lab_correlated(ex, ep, angle_values, edges, histogram=False):
     """Correlated angle-energy data in the laboratory frame with a linear-
     linear outgoing energy table (ex, ep): between two tabulated outgoing
-    energies, the cosine distribution of the nearer one applies (as a Monte
-    Carlo code samples these data).
+    energies, the cosine distribution of the one nearer in the CDF applies
+    (cdf_midpoints; as OpenMC samples these data).
 
     Parameters
     ----------
@@ -438,8 +457,9 @@ def lab_correlated(ex, ep, angle_values, edges, histogram=False):
         return np.interp(E, ex, ep)
 
     result = np.zeros((len(edges) - 1, len(angle_values[0])))
+    mids = cdf_midpoints(ex, ep)
     for j in range(len(ex) - 1):
-        mid = 0.5 * (ex[j] + ex[j + 1])
+        mid = mids[j]
         for lo, hi, vals in ((ex[j], mid, angle_values[j]),
                              (mid, ex[j + 1], angle_values[j + 1])):
             result += np.outer(_energy_integrals(pdf, edges, lo, hi), vals)

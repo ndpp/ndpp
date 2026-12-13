@@ -138,7 +138,7 @@ kinematics with :math:`10^7` to :math:`2 \times 10^7` histories.
       - :math:`A` = 0.5, 2, 55.45; Legendre and histogram
       - :math:`10^{-10}`
     * - Correlated (laboratory and center of mass)
-      - Nearest-cosine-table rule (:ref:`verification_ref_lab`,
+      - Nearest-in-CDF cosine table (:ref:`verification_ref_lab`,
         :ref:`verification_ref_cm`)
       - Kinked tables, finely tabulated outgoing energies
       - :math:`10^{-10}` to :math:`10^{-13}`
@@ -495,8 +495,11 @@ The same function gives the reference of every center-of-mass law, with:
   [\cosh(a_s w) + r \sinh(a_s w)]`, with the slope :math:`a_s(E')` and
   precompound fraction :math:`r(E')` interpolated linearly in :math:`E'`.
 * **Correlated data:** :math:`p(w, E')` the cosine table of the tabulated
-  outgoing energy nearest :math:`E'` (how OpenMC samples these data), with
-  breakpoints at the midpoints between tabulated outgoing energies.
+  outgoing energy nearest :math:`E'` in the cumulative distribution (how
+  OpenMC samples these data), with breakpoints where each interval's
+  probability is split in half (found by root finding). A separate test
+  samples :math:`2 \times 10^6` outgoing energies with OpenMC's algorithm,
+  for histogram and linear-linear data.
 * **N-body phase space:** :math:`f(E') \propto \sqrt{E'}
   (E'_{max} - E')^{3n/2 - 4}` for :math:`n` bodies of total mass
   :math:`M` neutron masses, :math:`E'_{max} = \frac{M-1}{M}
@@ -740,9 +743,10 @@ OpenMC Collisions
 The tests above compare NDPP with references written from a description of
 the data. When that description is incomplete, the code and its reference
 can agree and both be wrong: the outgoing energy shift :eq:`sab-shift`, the
-cosine smearing :eq:`sab-smear`, and the width-weighted mixing of
-interpolated tables were all missed that way, and were found by comparing
-NDPP with OpenMC tallies. ``tests/test_openmc.py`` makes that comparison a
+cosine smearing :eq:`sab-smear`, the width-weighted mixing of
+interpolated tables, and the choice of cosine table within an outgoing
+energy interval of correlated data were all missed that way, and were found
+by comparing NDPP with OpenMC tallies. ``tests/test_openmc.py`` makes that comparison a
 test. For each case it runs OpenMC with real nuclear data on an infinite
 medium (a reflective box) of one nuclide, optionally with a thermal
 scattering table, and an isotropic fixed source, and tallies the analog

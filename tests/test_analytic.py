@@ -18,7 +18,7 @@ import openmc.stats
 
 from kernels import evaluate, linear_angle, normalize as _normalize, \
     tabular
-from references import center_of_mass as _cm_reference, \
+from references import cdf_midpoints, center_of_mass as _cm_reference, \
     freegas as _freegas_reference
 
 ORDER = 5
@@ -453,6 +453,58 @@ def test_correlated_nearest_cosine_table():
     assert np.allclose(result, ref, rtol=0., atol=1e-15)
 
 
+@pytest.mark.parametrize('interpolation', ['histogram', 'linear-linear'])
+def test_correlated_cosine_table_sampled(interpolation):
+    # Lab-frame correlated data against outgoing energies sampled as OpenMC
+    # samples them (CorrelatedAngleEnergy::sample): with r the CDF value,
+    # the cosine distribution of point k applies for histogram data, and
+    # otherwise that of k or k + 1, whichever is nearer in the CDF. Each
+    # sample scores the exact Legendre moments of its cosine distribution.
+    ex = np.array([0., 1., 3., 4., 6.])
+    ep = np.array([1., 3., 0.5, 2., 0.2])
+    if interpolation == 'histogram':
+        c = np.concatenate(([0.], np.cumsum(ep[:-1] * np.diff(ex))))
+    else:
+        c = np.concatenate(([0.], np.cumsum(0.5 * (ep[1:] + ep[:-1]) *
+                                            np.diff(ex))))
+    ep, c = ep / c[-1], c / c[-1]
+    mu = np.array([-1., 0., 1.])
+    slopes = [0., 0.8, -0.6, 0.4, 0.9]
+    shapes = [np.array([1. - b, 1., 1. + b]) * 0.5 for b in slopes]
+    adists = [_tabular(mu, p) for p in shapes]
+    eout = _tabular(ex, ep, interpolation)
+    dist = openmc.data.CorrelatedAngleEnergy(
+        np.array([2]), np.array([2]), np.array([1., 3.]), [eout, eout],
+        [adists, adists])
+    edges = np.array([0., 0.7, 1.5, 2.2, 3.5, 5., 6.])
+    result = evaluate(dist, 2., edges, 1., order=1, center_of_mass=False)
+
+    rng = np.random.default_rng(2468)
+    n = 2_000_000
+    r = rng.random(n)
+    k = np.minimum(np.searchsorted(c, r, side='right') - 1, len(ex) - 2)
+    p0, p1, x0 = ep[k], ep[k + 1], ex[k]
+    if interpolation == 'histogram':
+        E = x0 + (r - c[k]) / p0
+        table = k
+    else:
+        frac = (p1 - p0) / (ex[k + 1] - x0)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            E = np.where(frac == 0., x0 + (r - c[k]) / p0,
+                         x0 + (np.sqrt(np.maximum(
+                             0., p0**2 + 2. * frac * (r - c[k]))) - p0)
+                         / frac)
+        table = np.where(r - c[k] < c[k + 1] - r, k, k + 1)
+    # P1 of 0.5 (1 + b mu) on [-1, 1] (linear between the three points)
+    p1_moment = np.array(slopes)[table] / 3.
+    g = np.searchsorted(edges, E, side='right') - 1
+    for grp in range(len(edges) - 1):
+        for moment, values in ((0, np.ones(n)), (1, p1_moment)):
+            v = np.where(g == grp, values, 0.)
+            sigma = v.std() / np.sqrt(n) + 1e-12
+            assert abs(result[grp, moment] - v.mean()) < 5. * sigma
+
+
 def test_chi_hdf5_round_trip():
     # Each spectrum component is written between its own non-zero bounds,
     # which can be narrower than the rows the sparse matrix stores; a
@@ -640,8 +692,9 @@ def test_cm_uncorrelated(awr, histogram):
 
 @pytest.mark.parametrize('histogram', [False, True])
 def test_cm_correlated(histogram):
-    # Center-of-mass correlated data: the cosine PDF of the nearest
-    # tabulated outgoing energy applies, so it changes halfway between them
+    # Center-of-mass correlated data: the cosine PDF of the tabulated
+    # outgoing energy nearest in the CDF applies, so it changes where the
+    # interval's probability is split in half
     ex = np.array([0., 1e6, 3e6, 4e6])
     ep = np.array([1., 2., 1., 0.])
     ep /= np.sum(0.5 * (ep[1:] + ep[:-1]) * np.diff(ex))
@@ -657,12 +710,14 @@ def test_cm_correlated(histogram):
     awr, Ein, edges, order = 6.0, 7e6, CM_EDGES[1], 3
     mus = CM_MUS if histogram else None
 
+    mids = cdf_midpoints(ex, ep)
+
     def angle_pdf(w, Ep):
-        i = np.argmin(np.abs(ex - Ep))
-        return np.interp(w, mx, tables[i])
+        j = min(max(np.searchsorted(ex, Ep, side='right') - 1, 0),
+                len(ex) - 2)
+        return np.interp(w, mx, tables[j + 1 if Ep > mids[j] else j])
 
     result = evaluate(dist, Ein, edges, awr, **_cm_angle(order, mus))
-    mids = 0.5 * (ex[1:] + ex[:-1])
     ref = _cm_reference(Ein, awr, lambda Ep: np.interp(Ep, ex, ep), ex[-1],
                         angle_pdf, edges, order, mus,
                         breaks=np.concatenate((ex[1:-1], mids)),

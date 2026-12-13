@@ -251,12 +251,15 @@ def _inelastic_reference(name, lib, E, histogram):
         m = ref.lab_correlated(p['ex'], p['ep'], values, EDGES, histogram)
     elif name == 'Syn_correlated_cm':
         ex = p['ex']
+        mids = ref.cdf_midpoints(ex, p['ep'])
 
         def pdf(w, x):
-            return interp(w, p['mx'], p['mp'][np.argmin(np.abs(ex - x))])
+            j = min(max(np.searchsorted(ex, x, side='right') - 1, 0),
+                    len(ex) - 2)
+            return interp(w, p['mx'], p['mp'][j + 1 if x > mids[j] else j])
         m = ref.center_of_mass(
             E, awr, lambda x: interp(x, ex, p['ep']), ex[-1], pdf, EDGES,
-            breaks=np.concatenate((ex[1:-1], 0.5 * (ex[1:] + ex[:-1]))),
+            breaks=np.concatenate((ex[1:-1], mids)),
             angle_breaks=p['mx'][1:-1], **angle)
     elif name == 'Syn_nbody':
         Emax = (p['total_mass'] - 1.) / p['total_mass'] * (
