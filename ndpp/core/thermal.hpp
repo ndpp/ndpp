@@ -537,9 +537,9 @@ private:
   // equal; for lab cosine bins, it also has kinks where an end of the
   // smearing interval crosses a bin boundary. Between these breaks the
   // integrand is smooth and GL20 quadrature is accurate to round-off.
-  NDPP_HD static void integrate_cosine(const double* mu_lo,
-    const double* mu_hi, int n, int k, double fa, double fb, double w,
-    const Settings& s, double* row)
+  NDPP_HD static void integrate_cosine(const double* mu_lo, const double* mu_hi,
+    int n, int k, double fa, double fb, double w, const Settings& s,
+    double* row)
   {
     if (!(fb > fa))
       return;
@@ -603,8 +603,8 @@ private:
       for (int q = 0; q < N_QUAD; ++q) {
         const double f = f0 + GL20_X[q] * df;
         const double mu = (1. - f) * m0 + f * m1;
-        const double h = dmax(
-          0., dmin((1. - f) * L0 + f * L1, (1. - f) * R0 + f * R1));
+        const double h =
+          dmax(0., dmin((1. - f) * L0 + f * L1, (1. - f) * R0 + f * R1));
         add_smeared_cosine(s, mu, h, w * df * GL20_W[q], row);
       }
     }

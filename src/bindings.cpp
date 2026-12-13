@@ -1311,8 +1311,8 @@ NB_MODULE(_core, m)
            const Array1D&, int, const Array1D&, bool, nb::object, nb::list,
            double>(),
       "inelastic_xs"_a, "continuous"_a, "Eout_data"_a, "mu_data"_a, "wgt"_a,
-      "n_mu"_a, "energy"_a, "nearest"_a, "distribution"_a.none(),
-      "elastic"_a, "energy_max"_a);
+      "n_mu"_a, "energy"_a, "nearest"_a, "distribution"_a.none(), "elastic"_a,
+      "energy_max"_a);
   m.def("evaluate_thermal", &evaluate_table<ThermalTable>, "thermal"_a, "Ein"_a,
     "Eouts"_a, "legendre"_a, "order"_a, "mus"_a.none(), "awr"_a, "kT"_a,
     "freegas_cutoff"_a, "freegas_tolerance"_a);
