@@ -77,9 +77,24 @@ NDPP computes the Legendre moments of :eq:`incoherent-elastic` with a
 64-point Gauss-Legendre rule and the bin probabilities exactly, from the
 integral of the exponential. Some libraries give the incoherent elastic
 cosines instead as equally probable discrete cosines at each tabulated
-incoming energy; NDPP interpolates each cosine linearly in :math:`E` between
-the tabulated energies and adds the moments (or the bins) of the resulting
-cosines, each with probability :math:`1/N_\mu`.
+incoming energy. NDPP interpolates each cosine linearly in :math:`E` between
+the tabulated energies and, as OpenMC samples these data, spreads each
+interpolated cosine :math:`\mu_k` uniformly over
+:math:`[\mu_k - h_k/2, \mu_k + h_k/2]`, with :math:`h_k` the smaller of its
+distances to its two neighbors:
+
+.. math::
+    :label: sab-smear
+
+    h_k = \min(\mu_k - \mu_{k-1}, \mu_{k+1} - \mu_k),
+    \qquad \mu_0 = -2 - \mu_1, \quad \mu_{N_\mu + 1} = 2 - \mu_{N_\mu}.
+
+The two mirror neighbors keep the spread inside :math:`[-1, 1]`. Each
+smeared cosine has probability :math:`1/N_\mu`; its Legendre moments are
+:math:`(P_{l+1}(b) - P_{l-1}(b) - P_{l+1}(a) + P_{l-1}(a)) / ((2l + 1) h_k)`
+over :math:`[a, b]` (a 20-point Gauss-Legendre rule when :math:`h_k <
+10^{-3}`, where that difference loses digits), and its bin probabilities are
+the fractions of :math:`[a, b]` in each bin.
 
 --------------------------------
 Incoherent Inelastic Scattering
@@ -107,13 +122,46 @@ Continuous Form
 The continuous form is a correlated energy-angle distribution in the
 laboratory frame, with an outgoing energy distribution at each tabulated
 incoming energy and a set of discrete cosines at each of its outgoing
-energies. NDPP integrates each tabulated incoming energy once, as described
-in :ref:`methods_continuum`, and normalizes the result. Between the tabulated
-incoming energies, it uses the results of the nearest table (the default,
-which is how a Monte Carlo code samples these data) or interpolates linearly
-between the two tables on either side, as the ``thermal_interpolation``
-setting selects. The result is then multiplied by the inelastic cross
-section.
+energies. A Monte Carlo code samples an outgoing energy :math:`E'` from the
+linear-linear density, in the interval :math:`[E'_j, E'_{j+1}]` and with
+:math:`f` its fraction of that interval's probability, picks one of the
+:math:`N_\mu` equally probable cosines, interpolates it with :math:`f`
+between that cosine at :math:`E'_j` and at :math:`E'_{j+1}`, and smears it
+by :eq:`sab-smear`, with neighbors interpolated in the same way. NDPP does
+the same, integrating over :math:`f` within each interval and group: the
+cosine and both distances to its neighbors are linear in :math:`f`, so the
+integrand is smooth between the value of :math:`f` where the two distances
+are equal and (for bins) the values where an end of the smeared interval
+crosses a bin boundary. NDPP breaks the interval at those points and
+applies a 20-point Gauss-Legendre rule to each piece. The outgoing energies
+of the inelastic discrete form are not smeared, as in OpenMC.
+
+Between the tabulated incoming energies, NDPP either uses the
+nearest table (the default, which is how a Monte Carlo code samples these
+data) or interpolates linearly between the results of the two tables on
+either side, as the ``thermal_interpolation`` setting selects.
+
+With the nearest table, a Monte Carlo code samples :math:`E'` from the table
+of the tabulated incoming energy :math:`E_l` nearest to :math:`E` (the lower
+one at a midpoint) and then moves it to :math:`E`:
+
+.. math::
+    :label: sab-shift
+
+    E_{out} = \begin{cases}
+      E' + (E - E_l), & E' \ge E_l / 2, \\
+      E' \, (2E / E_l - 1), & E' < E_l / 2.
+    \end{cases}
+
+The two branches meet at :math:`E_{out} = E - E_l/2`, and the map increases
+with :math:`E'` when :math:`E > E_l/2` (otherwise the lower branch gives
+:math:`E_{out} \le 0`, below every group). NDPP therefore integrates table
+:math:`l` at each incoming energy :math:`E`, as described above, between
+the group boundaries mapped back to
+:math:`E'` through :eq:`sab-shift`, and normalizes the result. With linear
+interpolation, each tabulated incoming energy is integrated once, without a
+shift, and the normalized results are interpolated. In both cases the result
+is then multiplied by the inelastic cross section.
 
 The result of the nearest table jumps at the midpoints between tabulated
 incoming energies, and the linearly interpolated one has kinks at the

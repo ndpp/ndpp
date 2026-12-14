@@ -671,10 +671,10 @@ def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
         energies indexed by [incoming energy, outgoing energy], cosines by
         [incoming energy, outgoing energy, cosine], and the weight of each
         outgoing energy and cosine; for continuous data, (tabulated
-        energies, tables, nearest): the normalized results of each tabulated
-        incoming energy, indexed by [table, outgoing group, order or bin],
-        and whether the nearest table is used between them (else linear
-        interpolation)
+        energies, nearest, distribution): whether the nearest table is used
+        between the tabulated incoming energies (else the results of the
+        bounding tables are interpolated linearly) and the
+        :class:`ndpp._core.CorrelatedTable` of the data
     continuous : bool
         Whether the inelastic data is continuous
     elastic_parts : list of 2-tuple
@@ -700,16 +700,14 @@ def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
     elastic = [thermal_elastic(xs, dist) for xs, dist in elastic_parts]
     empty = np.zeros(0)
     if continuous:
-        energy, tables, nearest = inelastic_args
-        tables = np.asarray(tables, dtype=np.float64)
+        energy, nearest, distribution = inelastic_args
         if len(energy) < 2:
             raise UnsupportedDataError(
                 'continuous thermal inelastic data at a single incoming '
                 'energy')
         return _core.ThermalTable(
             _tabulated1d(inelastic_xs), True, empty, empty, empty, 1,
-            as_float64(energy),
-            np.ascontiguousarray(tables.ravel()), bool(nearest), elastic,
+            as_float64(energy), bool(nearest), distribution, elastic,
             float(energy_max))
     Eout_data, mu_data, wgt = (np.asarray(a, dtype=np.float64)
                                for a in inelastic_args)
@@ -724,4 +722,4 @@ def thermal_table(inelastic_xs, inelastic_args, continuous, elastic_parts,
         _tabulated1d(inelastic_xs), False,
         np.ascontiguousarray(Eout_data.ravel()),
         np.ascontiguousarray(mu_data.ravel()), np.ascontiguousarray(wgt),
-        mu_data.shape[2], empty, empty, False, elastic, float(energy_max))
+        mu_data.shape[2], empty, False, None, elastic, float(energy_max))

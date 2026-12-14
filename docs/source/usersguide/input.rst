@@ -213,10 +213,10 @@ for one library, as described in :ref:`usersguide_library_tables`.
 
 ``thermal_interpolation``
   How continuous S(a,b) inelastic data are used between the tabulated incoming
-  energies: ``"nearest"`` uses the table nearest in incoming energy, which is
-  how a Monte Carlo code samples these data; ``"linear"`` interpolates
-  linearly between the two tables on either side. Only used by thermal
-  libraries.
+  energies: ``"nearest"`` uses the table nearest in incoming energy, with its
+  outgoing energies moved to the incoming energy, which is how a Monte Carlo
+  code samples these data; ``"linear"`` interpolates linearly between the
+  two tables on either side. Only used by thermal libraries.
 
   *Default*: ``"nearest"``
 

@@ -51,9 +51,20 @@ to the unit interval by
 
 and the union of the mapped points of both tables forms the grid
 :math:`u_k` of the result (points closer than :math:`10^{-12}` are merged).
-At each :math:`u_k`, the densities of the two tables at that unit-base
-position are interpolated, and the position is mapped back to an
-interpolated domain:
+This is how a Monte Carlo code samples these data: it chooses the lower table
+with probability :math:`1 - f` or the upper one with probability :math:`f`,
+samples :math:`E'` from that table, and maps it linearly from the table's
+domain onto the interpolated domain
+
+.. math::
+    :label: unit-base-domain
+
+    [E_1, E_K] = (1 - f) [a_1, b_1] + f [a_2, b_2].
+
+The distribution at :math:`E` is therefore the mixture of the two tables, each
+mapped onto :math:`[E_1, E_K]`. At each :math:`u_k`, the position is mapped
+back to the interpolated domain and the densities are combined with each
+table's probability and the ratio of its width to the interpolated one:
 
 .. math::
     :label: unit-base-interpolation
@@ -61,8 +72,13 @@ interpolated domain:
     \begin{aligned}
     x_k &= (1 - f) \left[ a_1 + u_k (b_1 - a_1) \right]
            + f \left[ a_2 + u_k (b_2 - a_2) \right], \\
-    p_k &= (1 - f) \, p_1(u_k) + f \, p_2(u_k).
+    p_k &= \frac{(1 - f) (b_1 - a_1) \, p_1(u_k)
+           + f (b_2 - a_2) \, p_2(u_k)}{E_K - E_1}.
     \end{aligned}
+
+(Weighting the densities by :math:`1 - f` and :math:`f` alone, as earlier
+versions of NDPP did, gives the narrower table too much weight whenever the
+two tables have different widths.)
 
 Each table's density is evaluated on the interval of its own mapped points
 that holds :math:`u_k`, with the table's interpolation law, so a histogram
@@ -71,12 +87,20 @@ made negative by round-off are set to zero, and the result is renormalized:
 its integral, exact for histogram and linear-linear data, is divided out. The
 result has the interpolation law of the lower table.
 
+When the cosine distribution depends on the outgoing energy (Kalbach-Mann and
+correlated data), the mixture of the two tables cannot be written as one
+table with interpolated cosine distributions: at a given :math:`E'` the
+cosine distribution is that of the table the neutron was sampled from. NDPP
+therefore integrates these data as the sum of the two tables, each mapped
+onto :math:`[E_1, E_K]` with its density scaled by
+:math:`(b_m - a_m)/(E_K - E_1)` and by its probability, and each with its own
+cosine distributions (or Kalbach-Mann slope and precompound fraction). This is
+exact for the mixture.
+
 Unit-base interpolation is applied to
 
-* tabulated outgoing energy distributions (continuous tabular, Kalbach-Mann
-  and correlated data);
-* the slope and precompound fraction of Kalbach-Mann data, as functions of
-  the outgoing energy (without renormalization);
+* tabulated outgoing energy distributions of uncorrelated (continuous
+  tabular) data;
 * tabulated cosine distributions, uncorrelated, two-body or correlated. These
   all span :math:`[-1, 1]`, so the map of :eq:`unit-base-map` is the identity
   and the method reduces to interpolating the densities on the union of the
@@ -86,18 +110,9 @@ Correlated Cosine Distributions
 +++++++++++++++++++++++++++++++
 
 In correlated energy-angle data, each tabulated outgoing energy of each
-incoming energy has its own cosine distribution. After the outgoing energy
-distribution is interpolated with :eq:`unit-base-interpolation`, NDPP builds a
-cosine distribution for each of its points :math:`x_k`. In each bounding table
-it finds the outgoing energy at the same unit-base position :math:`u_k`,
-interpolates linearly between the cosine distributions of the two tabulated
-outgoing energies around it, and then interpolates the two results with the
-factor :math:`f`. Continuous cosine distributions are interpolated with
-unit-base interpolation at each step. Discrete cosine distributions are
-interpolated as mixtures: the result holds the points of both, with the
-probabilities of the lower one weighted by :math:`1 - f` and those of the
-upper one by :math:`f`, coincident points merged, and the probabilities
-renormalized.
+incoming energy has its own cosine distribution. Each of the two mapped
+tables keeps the cosine distributions of its own tabulated outgoing
+energies (see above).
 
 The cosine distribution at an outgoing energy between two of these points is
 that of the nearer point (:ref:`methods_continuum`).

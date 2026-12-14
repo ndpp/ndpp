@@ -33,8 +33,11 @@ Kalbach-Mann
 Correlated
     Each tabulated outgoing energy :math:`E'_j` has its own cosine
     distribution :math:`p_j(\mu)`, continuous or discrete. Between the
-    tabulated outgoing energies, NDPP uses the cosine distribution of the
-    nearer one, :math:`f(E', \mu) = g(E') \, p_{j(E')}(\mu)`.
+    tabulated outgoing energies, NDPP uses the cosine distribution that
+    OpenMC samples, :math:`f(E', \mu) = g(E') \, p_{j(E')}(\mu)`: with
+    histogram outgoing energy data, that of the lower point; otherwise that
+    of the point nearer in the cumulative distribution, so it changes where
+    the interval's probability is split in half.
 
 N-body phase space
     For one of :math:`n` particles (3, 4 or 5) of total mass :math:`A_p`
@@ -83,11 +86,15 @@ Correlated Distributions
 ++++++++++++++++++++++++
 
 On each tabulated interval :math:`[E'_j, E'_{j+1}]`, the cosine distribution
-is :math:`p_j` up to the midpoint of the interval and :math:`p_{j+1}` above
-it. NDPP computes the angular integrals of every :math:`p_j` once (interval
+is :math:`p_j` up to the switch point :math:`\bar{E}'_j` and :math:`p_{j+1}`
+above it. For histogram outgoing energy data :math:`\bar{E}'_j = E'_{j+1}`;
+for linear-linear data it is the root of
+:math:`\int_{E'_j}^{\bar{E}'_j} g \, dE' = \frac{1}{2}
+\int_{E'_j}^{E'_{j+1}} g \, dE'` (a quadratic; bisection for the
+logarithmic laws). NDPP computes the angular integrals of every :math:`p_j` once (interval
 by interval, :eq:`tabular-cosine-moments`, or over each bin, for continuous
 cosines; as sums
-over the points for discrete ones) and adds each half-interval's share of the
+over the points for discrete ones) and adds each part's share of the
 outgoing energy distribution times the angular integrals of its cosine
 distribution:
 
@@ -98,11 +105,11 @@ distribution:
     \right] p_{j,l} + \left[ \int_{[\bar{E}'_j, E'_{j+1}] \cap g} g(E') \,
     dE' \right] p_{j+1,l},
 
-where :math:`\bar{E}'_j` is the midpoint of the interval and :math:`p_{j,l}`
-the moment of order :math:`l` of :math:`p_j`. The energy integrals are exact
+where :math:`p_{j,l}` is the moment of order :math:`l` of :math:`p_j`. The energy integrals are exact
 for histogram and linear-linear outgoing energy tables, and use a 20-point
-Gauss-Legendre rule for the logarithmic laws. Correlated thermal inelastic
-scattering data (:ref:`methods_thermal`) are integrated the same way.
+Gauss-Legendre rule for the logarithmic laws. Continuous thermal inelastic
+scattering data interpolate and smear their cosines instead
+(:ref:`methods_thermal`).
 
 N-Body Phase Space
 ++++++++++++++++++
@@ -220,8 +227,8 @@ panels whose ends are the energies at which the inner integral is not smooth
 in :math:`E'_{cm}`:
 
 * the distribution's own breakpoints: its tabulated outgoing energies, and,
-  for correlated data, the midpoints between them, where the cosine
-  distribution in use changes;
+  for correlated data, the switch points :math:`\bar{E}'_j` between them,
+  where the cosine distribution in use changes;
 * the energies at which a group boundary :math:`E_g` is first or last
   reached, at :math:`\mu_{cm} = \pm 1`: :math:`t = |\sqrt{E_g} - a|` and
   :math:`t = \sqrt{E_g} + a`;

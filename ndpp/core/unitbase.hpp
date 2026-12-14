@@ -3,11 +3,11 @@
 // Secondary distributions are tabulated at a set of incoming energies. To
 // integrate at an incoming energy between two tables, the distribution is
 // built from the bounding tables with unit-base interpolation: both tables'
-// outgoing domains are mapped to [0, 1], the densities are interpolated on
-// the union of the mapped grids, and the result is mapped back to an
-// interpolated domain. Sums are taken in NumPy's pairwise order, as the
-// Python implementation that these routines replaced did, so that results
-// are reproducible to the last bit across versions.
+// outgoing domains are mapped to [0, 1], the result is the mixture of the
+// two tables (weights 1 - f and f) on the union of the mapped grids, and it
+// is mapped back to an interpolated domain. Sums are taken in NumPy's
+// pairwise order, as the Python implementation that these routines replaced
+// did, so that results are reproducible to the last bit across versions.
 //
 // Every routine writes its result into caller-provided arrays; an output of
 // a merge of tables with n1 and n2 points needs room for n1 + n2 points.
@@ -234,9 +234,16 @@ NDPP_HD inline double unit_base_pdf(const Tabular& t, double inv, double u)
 }
 
 // Unit-base interpolation of two tabular densities with factor f. The
-// result has the lower table's interpolation law and is renormalized. x and
-// p need room for lo.n + hi.n points, and scratch for as many again; returns
-// the number of points.
+// result is the mixture of the two tables, each mapped linearly onto the
+// interpolated domain [(1 - f) a_lo + f a_hi, (1 - f) b_lo + f b_hi], with
+// weights 1 - f and f: at unit-base coordinate u its density is
+// ((1 - f) dx_lo p_lo + f dx_hi p_hi) / dx, with dx_lo, dx_hi and dx the
+// widths of the lower, upper and interpolated domains. This is how OpenMC
+// samples these tables. The result has the lower table's interpolation law
+// and is renormalized. A table of zero width contributes nothing (its delta
+// function cannot be held by a tabular density). x and p need room for
+// lo.n + hi.n points, and scratch for as many again; returns the number of
+// points.
 NDPP_HD inline std::size_t interpolate_tabular_unit_base(const Tabular& lo,
   const Tabular& hi, double f, double* x, double* p, double* scratch)
 {
@@ -245,11 +252,17 @@ NDPP_HD inline std::size_t interpolate_tabular_unit_base(const Tabular& lo,
   const double dx_hi = hi.x[hi.n - 1] - hi.x[0];
   const double inv_lo = unit_base_inverse_width(lo.x, lo.n);
   const double inv_hi = unit_base_inverse_width(hi.x, hi.n);
+  // Weights of the two densities on the unit interval, divided by the
+  // interpolated width so that the result is a density in x. For tables of
+  // equal width this is (1 - f) p_lo + f p_hi.
+  const double dx = (1. - f) * dx_lo + f * dx_hi;
+  const double w_lo = inv_lo > 0. && dx > 0. ? (1. - f) * dx_lo / dx : 0.;
+  const double w_hi = inv_hi > 0. && dx > 0. ? f * dx_hi / dx : 0.;
   for (std::size_t k = 0; k < n; ++k) {
     const double x_lo = lo.x[0] + scratch[k] * dx_lo;
     const double x_hi = hi.x[0] + scratch[k] * dx_hi;
-    p[k] = (1. - f) * unit_base_pdf(lo, inv_lo, scratch[k]) +
-           f * unit_base_pdf(hi, inv_hi, scratch[k]);
+    p[k] = w_lo * unit_base_pdf(lo, inv_lo, scratch[k]) +
+           w_hi * unit_base_pdf(hi, inv_hi, scratch[k]);
     x[k] = (1. - f) * x_lo + f * x_hi;
     // Densities made negative by round-off are zero
     if (p[k] < 0.)

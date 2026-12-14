@@ -1,10 +1,9 @@
 // Thermal scattering (S(alpha,beta)) results at an incoming energy.
 //
 // A ThermalTable holds the inelastic data of one temperature, either as
-// discrete equiprobable outgoing energies and cosines or as results already
-// integrated at each tabulated incoming energy (continuous data), and the
-// elastic components (coherent Bragg edges, or incoherent discrete or
-// analytic cosines).
+// discrete equiprobable outgoing energies and cosines or as continuous
+// (correlated) energy-angle tables, and the elastic components (coherent
+// Bragg edges, or incoherent discrete or analytic cosines).
 #pragma once
 
 #include "common.hpp"
@@ -41,6 +40,78 @@ NDPP_HD inline int clipped_bin(const Settings& s, double mu)
   int k = static_cast<int>(bisect(s.mus, mu, 0, s.n_mus)) - 1;
   const int na = s.n_mus - 1;
   return k < 0 ? 0 : (k > na - 1 ? na - 1 : k);
+}
+
+//==============================================================================
+// Smeared discrete cosines
+//==============================================================================
+
+// Below this width, the moments of a smeared cosine are found by quadrature
+// rather than from the antiderivatives of the Legendre polynomials, whose
+// difference cancels
+inline constexpr double SMEAR_QUADRATURE_WIDTH = 1e-3;
+
+// Legendre polynomials P_0 .. P_n at x into p (n + 1 values)
+NDPP_HD inline void legendre_values(int n, double x, double* p)
+{
+  p[0] = 1.;
+  if (n >= 1)
+    p[1] = x;
+  for (int l = 2; l <= n; ++l)
+    p[l] = ((2 * l - 1) * x * p[l - 1] - (l - 1) * p[l - 2]) / l;
+}
+
+// Width of the interval over which OpenMC smears cosine k of the n
+// equiprobable cosines mu (sorted): the smaller of the distances to its
+// neighbors, with mirror images of the first and last cosines in -1 and 1
+// standing in for the missing neighbors (IncoherentElasticAEDiscrete and
+// IncoherentInelasticAE). The cosine is then uniform on [mu_k - h/2,
+// mu_k + h/2], which stays within [-1, 1].
+NDPP_HD inline double smear_width(const double* mu, int n, int k)
+{
+  const double left = k == 0 ? 2. * (mu[0] + 1.) : mu[k] - mu[k - 1];
+  const double right = k == n - 1 ? 2. * (1. - mu[n - 1]) : mu[k + 1] - mu[k];
+  return dmax(0., dmin(left, right));
+}
+
+// Add w times the Legendre moments (or lab cosine bin probabilities) of a
+// cosine uniform on [mu - h/2, mu + h/2] (for h = 0, the cosine mu itself)
+// to out (n_angle values)
+NDPP_HD inline void add_smeared_cosine(
+  const Settings& s, double mu, double h, double w, double* out)
+{
+  const int na = s.n_angle();
+  const double a = mu - 0.5 * h, b = mu + 0.5 * h;
+  if (!s.legendre) {
+    if (!(h > 0.)) {
+      out[clipped_bin(s, mu)] += w;
+      return;
+    }
+    for (int k = 0; k < na; ++k) {
+      const double lo = dmax(a, s.mus[k]), hi = dmin(b, s.mus[k + 1]);
+      if (hi > lo)
+        out[k] += w * (hi - lo) / h;
+    }
+    return;
+  }
+  double pa[MAX_ANGULAR + 2], pb[MAX_ANGULAR + 2];
+  if (h < SMEAR_QUADRATURE_WIDTH) {
+    // Gauss-Legendre quadrature, exact for these polynomials
+    for (int q = 0; q < N_QUAD; ++q) {
+      legendre_values(na - 1, a + h * GL20_X[q], pa);
+      for (int l = 0; l < na; ++l)
+        out[l] += w * GL20_W[q] * pa[l];
+    }
+    return;
+  }
+  // The integral of P_l is (P_l+1 - P_l-1) / (2l + 1)
+  legendre_values(na, a, pa);
+  legendre_values(na, b, pb);
+  out[0] += w;
+  for (int l = 1; l < na; ++l) {
+    out[l] += w * ((pb[l + 1] - pb[l - 1]) - (pa[l + 1] - pa[l - 1])) /
+              ((2 * l + 1) * h);
+  }
 }
 
 // One elastic component of a thermal scattering table, with its cross
@@ -147,7 +218,9 @@ private:
   }
 
   // Discrete incoherent elastic scattering: equiprobable cosines,
-  // interpolated linearly between the tabulated incoming energies
+  // interpolated linearly between the tabulated incoming energies, each
+  // smeared uniformly over the smaller of the gaps to its neighbors as
+  // OpenMC samples them (smear_width)
   NDPP_HD void incoherent_discrete(
     double Ein, const Settings& s, double* work, double* out) const
   {
@@ -162,17 +235,8 @@ private:
     for (int u = 0; u < n_mu; ++u)
       mus[u] = (1. - f) * mu_out[j * n_mu + u] + f * mu_out[(j + 1) * n_mu + u];
     const double wgt = 1.0 / static_cast<double>(n_mu);
-    if (s.legendre) {
-      double* p = work + n_mu;
-      for (int l = 0; l <= s.order; ++l) {
-        for (int u = 0; u < n_mu; ++u)
-          p[u] = eval_legendre(l, mus[u]);
-        out[l] = wgt * pairwise_sum(p, n_mu);
-      }
-    } else {
-      for (int u = 0; u < n_mu; ++u)
-        out[clipped_bin(s, mus[u])] += wgt;
-    }
+    for (int u = 0; u < n_mu; ++u)
+      add_smeared_cosine(s, mus[u], smear_width(mus, n_mu, u), wgt, out);
     const double x = tabulated1d_scalar(xs, Ein);
     for (int l = 0; l < s.n_angle(); ++l)
       out[l] = out[l] * x;
@@ -249,13 +313,15 @@ struct ThermalTable {
   int n_eout;
   int n_mu;
 
-  // Continuous inelastic data: the
-  // normalized results at each tabulated incoming energy [eV], indexed by
-  // [table, outgoing group, order or bin]
+  // Continuous inelastic data: the tabulated incoming energies [eV], whether
+  // the nearest table is used between them (else the results of the two
+  // bounding tables are interpolated linearly), and the energy-angle tables
+  // (a linear-linear outgoing energy density at each tabulated incoming
+  // energy, with equiprobable discrete cosines at each outgoing energy)
   const double* energy;
-  const double* tables;
   int n_table;
   bool nearest;
+  CorrelatedTable distribution;
 
   // Elastic components, used below energy_max [eV]
   const ThermalElastic* elastic;
@@ -276,7 +342,13 @@ struct ThermalTable {
     const std::size_t na = static_cast<std::size_t>(s.n_angle());
     // Elastic row and one component's moments, or the discrete cosines
     const std::size_t inel = static_cast<std::size_t>(n_mu);
-    return 2 * na + (m > inel ? m : inel);
+    const std::size_t elastic_size = 2 * na + (m > inel ? m : inel);
+    // Continuous data: the mapped group boundaries, or the results of the
+    // upper table
+    const std::size_t ng = static_cast<std::size_t>(s.n_groups());
+    const std::size_t table_size =
+      continuous ? static_cast<std::size_t>(s.n_edges) + ng * na : 0;
+    return elastic_size > table_size ? elastic_size : table_size;
   }
   NDPP_HD std::size_t int_workspace_size() const { return 0; }
 
@@ -293,8 +365,16 @@ struct ThermalTable {
     double* part = work + na;
     double* scratch = work + 2 * na;
 
-    const int status = continuous ? inelastic_tables(Ein, s, out)
-                                  : inelastic_discrete(Ein, s, scratch, out);
+    // The inelastic part is written into out before the workspace is used
+    // for the elastic components
+    int status;
+    if (!continuous) {
+      status = inelastic_discrete(Ein, s, scratch, out);
+    } else if (nearest) {
+      status = inelastic_nearest(Ein, s, work, out);
+    } else {
+      status = inelastic_linear(Ein, s, work, out);
+    }
     if (status != EVAL_OK || n_elastic == 0)
       return status;
 
@@ -320,9 +400,52 @@ struct ThermalTable {
   }
 
 private:
-  // Continuous inelastic data between the tabulated incoming energies: the
-  // nearest table (as OpenMC samples the data) or a linear interpolation
-  NDPP_HD int inelastic_tables(double Ein, const Settings& s, double* out) const
+  // Continuous inelastic data with the nearest table, as OpenMC samples it
+  // (IncoherentInelasticAE): the outgoing energy E' is sampled from the
+  // table of the tabulated incoming energy E_l nearest to Ein (the lower one
+  // at a midpoint), and then moved to Ein by
+  //
+  //   E = E' + (Ein - E_l)                 for E' >= E_l / 2,
+  //   E = E' (2 Ein / E_l - 1)             for E' <  E_l / 2.
+  //
+  // The two branches meet at E = Ein - E_l / 2, and the map increases with
+  // E' when Ein > E_l / 2 (else the lower branch gives E <= 0, below every
+  // group). So the group probabilities and moments at Ein are those of
+  // table l integrated between the group boundaries mapped back to E'
+  // (integrate_table). The results are normalized so that the P0 moments
+  // (or all bins) sum to one.
+  NDPP_HD int inelastic_nearest(
+    double Ein, const Settings& s, double* work, double* out) const
+  {
+    long l;
+    if (Ein <= energy[0]) {
+      l = 0;
+    } else if (Ein >= energy[n_table - 1]) {
+      l = n_table - 1;
+    } else {
+      const long i = static_cast<long>(bisect(energy, Ein, 0, n_table)) - 1;
+      const double f = (Ein - energy[i]) / (energy[i + 1] - energy[i]);
+      l = f > 0.5 ? i + 1 : i;
+    }
+    const double E_l = energy[l];
+
+    double* edges = work;
+    const double scale = 2. * Ein / E_l - 1.;
+    const double knee = Ein - 0.5 * E_l;
+    for (int g = 0; g < s.n_edges; ++g) {
+      const double E = s.Eouts[g];
+      edges[g] = (E < knee && scale > 0.) ? E / scale : E - (Ein - E_l);
+    }
+    integrate_table(static_cast<std::size_t>(l), edges, s, out);
+    normalize(s, tabulated1d_scalar(inelastic_xs, Ein), out);
+    return EVAL_OK;
+  }
+
+  // Continuous inelastic data between the tabulated incoming energies,
+  // interpolated linearly between the normalized results of the bounding
+  // tables (the legacy Fortran NDPP's treatment)
+  NDPP_HD int inelastic_linear(
+    double Ein, const Settings& s, double* work, double* out) const
   {
     const int n = s.n_groups() * s.n_angle();
     long i;
@@ -337,18 +460,154 @@ private:
       i = static_cast<long>(bisect(energy, Ein, 0, n_table)) - 1;
       f = (Ein - energy[i]) / (energy[i + 1] - energy[i]);
     }
+    double* hi = work + s.n_edges;
+    for (int k = 0; k < n; ++k)
+      hi[k] = 0.;
+    integrate_table(static_cast<std::size_t>(i), s.Eouts, s, out);
+    integrate_table(static_cast<std::size_t>(i + 1), s.Eouts, s, hi);
+    normalize(s, 1., out);
+    normalize(s, 1., hi);
     const double x = tabulated1d_scalar(inelastic_xs, Ein);
-    const double* lo = tables + i * n;
-    const double* hi = lo + n;
-    if (nearest) {
-      const double* t = f > 0.5 ? hi : lo;
-      for (int k = 0; k < n; ++k)
-        out[k] = t[k] * x;
-    } else {
-      for (int k = 0; k < n; ++k)
-        out[k] = ((1. - f) * lo[k] + f * hi[k]) * x;
-    }
+    for (int k = 0; k < n; ++k)
+      out[k] = ((1. - f) * out[k] + f * hi[k]) * x;
     return EVAL_OK;
+  }
+
+  // Scale results so that their P0 moments (or all bins) sum to x
+  NDPP_HD static void normalize(const Settings& s, double x, double* out)
+  {
+    const int ng = s.n_groups(), na = s.n_angle(), n = ng * na;
+    const double total =
+      s.legendre ? pairwise_sum(out, ng, na) : pairwise_sum(out, n);
+    const double c = total > 0. ? x / total : 0.;
+    for (int k = 0; k < n; ++k)
+      out[k] *= c;
+  }
+
+  // Add the group-wise moments (or lab cosine bins) of continuous table l,
+  // between group boundaries edges given in its outgoing energy E', to out.
+  // This follows how OpenMC samples the table (IncoherentInelasticAE): an
+  // outgoing energy bin j is chosen and E' sampled in it from the
+  // linear-linear density, with f in [0, 1] its fraction of the bin's
+  // probability; then cosine k of n equiprobable ones is chosen, its value
+  // interpolated between the bin's two outgoing energies with f, and the
+  // result smeared uniformly over the smaller of the gaps to its
+  // (interpolated) neighbors (smear_width). Within a bin, the probability of
+  // E' in [a, b] is the change of f, so each group is an integral over f,
+  // done with Gauss-Legendre quadrature between the breaks of the
+  // integrand.
+  NDPP_HD void integrate_table(
+    std::size_t l, const double* edges, const Settings& s, double* out) const
+  {
+    const Tabular e = distribution.edist[l];
+    const std::size_t m0 = distribution.mu_offset[l];
+    const int na = s.n_angle();
+    for (std::size_t j = 0; j + 1 < e.n; ++j) {
+      const double x0 = e.x[j], x1 = e.x[j + 1];
+      const double p0 = e.p[j], p1 = e.p[j + 1];
+      const double dx = x1 - x0;
+      const double dc = 0.5 * (p0 + p1) * dx;
+      if (!(dx > 0.) || !(dc > 0.))
+        continue;
+      const double slope = (p1 - p0) / dx;
+      const Tabular mu_lo = distribution.mu[m0 + j];
+      const Tabular mu_hi = distribution.mu[m0 + j + 1];
+      const int n_mu = static_cast<int>(mu_lo.n < mu_hi.n ? mu_lo.n : mu_hi.n);
+      if (n_mu == 0)
+        continue;
+      for (int g = 0; g < s.n_edges - 1; ++g) {
+        const double a = dmax(edges[g], x0), b = dmin(edges[g + 1], x1);
+        if (!(b > a))
+          continue;
+        const double ta = a - x0, tb = b - x0;
+        const double fa = (p0 * ta + 0.5 * slope * ta * ta) / dc;
+        const double fb = (p0 * tb + 0.5 * slope * tb * tb) / dc;
+        for (int k = 0; k < n_mu; ++k) {
+          integrate_cosine(mu_lo.x, mu_hi.x, n_mu, k, dmax(fa, 0.),
+            dmin(fb, 1.), dc / n_mu, s, out + g * na);
+        }
+      }
+    }
+  }
+
+  // Add w times the integral over f in [fa, fb] of the moments of cosine k
+  // of n, interpolated with f between mu_lo and mu_hi and smeared
+  // (integrate_table), to row. The smearing width is the smaller of two
+  // gaps that are linear in f, so the integrand has a kink where they are
+  // equal; for lab cosine bins, it also has kinks where an end of the
+  // smearing interval crosses a bin boundary. Between these breaks the
+  // integrand is smooth and GL20 quadrature is accurate to round-off.
+  NDPP_HD static void integrate_cosine(const double* mu_lo, const double* mu_hi,
+    int n, int k, double fa, double fb, double w, const Settings& s,
+    double* row)
+  {
+    if (!(fb > fa))
+      return;
+    // Cosine k and its gaps at f = 0 and f = 1
+    auto gap_left = [&](const double* mu) {
+      return k == 0 ? 2. * (mu[0] + 1.) : mu[k] - mu[k - 1];
+    };
+    auto gap_right = [&](const double* mu) {
+      return k == n - 1 ? 2. * (1. - mu[n - 1]) : mu[k + 1] - mu[k];
+    };
+    const double m0 = mu_lo[k], m1 = mu_hi[k];
+    const double L0 = gap_left(mu_lo), L1 = gap_left(mu_hi);
+    const double R0 = gap_right(mu_lo), R1 = gap_right(mu_hi);
+
+    // Breaks of the integrand, sorted
+    constexpr int MAX_BREAKS = 2 * MAX_ANGULAR + 6;
+    double breaks[MAX_BREAKS];
+    int nb = 0;
+    breaks[nb++] = fa;
+    breaks[nb++] = fb;
+    auto add_break = [&](double f) {
+      if (f > fa && f < fb && nb < MAX_BREAKS)
+        breaks[nb++] = f;
+    };
+    // Where the two gaps are equal
+    const double dg = (L1 - L0) - (R1 - R0);
+    if (dg != 0.)
+      add_break((R0 - L0) / dg);
+    if (!s.legendre) {
+      // Where an end of the smearing interval, mu -/+ h/2 with h the left or
+      // right gap, crosses a bin boundary (only crossings with the gap in
+      // use matter, but extra breaks are harmless)
+      for (int i = 1; i < s.n_mus - 1; ++i) {
+        const double c = s.mus[i];
+        for (int side = 0; side < 2; ++side) {
+          const double h0 = side == 0 ? L0 : R0, h1 = side == 0 ? L1 : R1;
+          for (int sign = -1; sign <= 1; sign += 2) {
+            // m(f) + sign h(f) / 2 = c
+            const double v0 = m0 + 0.5 * sign * h0 - c;
+            const double v1 = m1 + 0.5 * sign * h1 - c;
+            if (v0 != v1)
+              add_break(v0 / (v0 - v1));
+          }
+        }
+      }
+    }
+    for (int i = 1; i < nb; ++i) {
+      const double v = breaks[i];
+      int j = i;
+      while (j > 0 && breaks[j - 1] > v) {
+        breaks[j] = breaks[j - 1];
+        --j;
+      }
+      breaks[j] = v;
+    }
+
+    for (int i = 0; i + 1 < nb; ++i) {
+      const double f0 = breaks[i], df = breaks[i + 1] - f0;
+      if (!(df > 0.))
+        continue;
+      for (int q = 0; q < N_QUAD; ++q) {
+        const double f = f0 + GL20_X[q] * df;
+        const double mu = (1. - f) * m0 + f * m1;
+        const double h =
+          dmax(0., dmin((1. - f) * L0 + f * L1, (1. - f) * R0 + f * R1));
+        add_smeared_cosine(s, mu, h, w * df * GL20_W[q], row);
+      }
+    }
   }
 
   // Discrete inelastic data: outgoing energies and cosines interpolated

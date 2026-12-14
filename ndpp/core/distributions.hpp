@@ -265,9 +265,48 @@ struct Correlated {
   double Eout_min;
   double Eout_max;
 
+  // Outgoing energy within tabulated interval j above which the cosine
+  // distribution of point j + 1 applies, as OpenMC samples correlated data:
+  // with histogram data the distribution of point j applies on the whole
+  // interval (the result is its upper end); otherwise, that of the point
+  // nearer in the CDF (r - c_j < c_j+1 - r), so the result splits the
+  // interval's probability in half
+  NDPP_HD double adist_switch(std::size_t j) const
+  {
+    const double x0 = edist.x[j], x1 = edist.x[j + 1];
+    const double h = x1 - x0;
+    if (edist.interpolation == HISTOGRAM || h <= 0.)
+      return x1;
+    const double p0 = edist.p[j], p1 = edist.p[j + 1];
+    if (edist.interpolation == LINLIN) {
+      // Root t of p0 t + s t^2 / 2 = dc / 2, with dc the interval's
+      // probability and s the slope, in a form free of cancellation
+      const double dc = 0.5 * (p0 + p1) * h;
+      const double slope = (p1 - p0) / h;
+      const double denominator = std::sqrt(dmax(0., p0 * p0 + slope * dc)) + p0;
+      if (!(dc > 0.) || !(denominator > 0.))
+        return x0 + 0.5 * h;
+      return dmin(x1, dmax(x0, x0 + dc / denominator));
+    }
+    // Other laws: bisection on the integral of the PDF
+    const double half = 0.5 * edist_integral(j, x0, x1);
+    if (!(half > 0.))
+      return x0 + 0.5 * h;
+    double a = x0, b = x1;
+    for (int it = 0; it < 100 && b - a > 1e-15 * x1; ++it) {
+      const double m = 0.5 * (a + b);
+      if (edist_integral(j, x0, m) < half) {
+        a = m;
+      } else {
+        b = m;
+      }
+    }
+    return 0.5 * (a + b);
+  }
+
   // Outgoing energy PDF at Eout and the index of the cosine distribution to
-  // use there (that of the nearest tabulated outgoing energy; the lower one
-  // if two consecutive outgoing energies are equal)
+  // use there (adist_switch; the lower one if two consecutive outgoing
+  // energies are equal)
   NDPP_HD std::size_t nearest_adist(double Eout, double* f_Eout) const
   {
     std::size_t i;
@@ -277,12 +316,8 @@ struct Correlated {
     // returns the last index, which has no upper neighbor to compare to
     if (i >= edist.n - 1)
       return edist.n - 1;
-    double interpolant = edist.x[i + 1] - edist.x[i];
-    if (interpolant > 0.) {
-      interpolant = (Eout - edist.x[i]) / interpolant;
-      if (interpolant > 0.5)
-        i += 1;
-    }
+    if (edist.x[i + 1] > edist.x[i] && Eout > adist_switch(i))
+      i += 1;
     return i;
   }
 
@@ -328,8 +363,8 @@ struct Correlated {
     return adists_dim[p.i];
   }
 
-  // The tabulated outgoing energies and the midpoints between them, where
-  // the nearest cosine distribution changes
+  // The tabulated outgoing energies and the points between them where the
+  // cosine distribution in use changes (adist_switch)
   NDPP_HD double next_break(double Eout) const
   {
     const std::size_t j = bisect(edist.x, Eout, 0, edist.n);
@@ -337,7 +372,7 @@ struct Correlated {
       return INFINITY;
     double next = edist.x[j];
     if (j > 0) {
-      const double mid = 0.5 * (edist.x[j - 1] + edist.x[j]);
+      const double mid = adist_switch(j - 1);
       if (mid > Eout)
         next = dmin(next, mid);
     }
@@ -372,9 +407,9 @@ struct Correlated {
   // (Legendre moments or bin probabilities, n_values per distribution, in
   // adist_values [n_adists x n_values]) over each outgoing group, adding to
   // out [(n_edges - 1) x n_values]. On each tabulated interval the cosine
-  // distribution is that of its lower point up to the interval's midpoint
-  // and of its upper point above it, so integrating piece by piece is exact
-  // for histogram and linear-linear outgoing energy data.
+  // distribution is that of its lower point up to adist_switch and of its
+  // upper point above it, so integrating piece by piece is exact for
+  // histogram and linear-linear outgoing energy data.
   NDPP_HD void integrate_pieces(const double* Eouts, int n_edges,
     const double* adist_values, int n_values, double* out) const
   {
@@ -393,15 +428,15 @@ struct Correlated {
         const double a = dmax(edist.x[j], lo);
         const double b = dmin(edist.x[j + 1], hi);
         if (b > a) {
-          const double mid = 0.5 * (edist.x[j] + edist.x[j + 1]);
-          // Lower half: cosine distribution of point j
+          const double mid = adist_switch(j);
+          // Lower part: cosine distribution of point j
           if (a < mid) {
             const double w = edist_integral(j, a, dmin(b, mid));
             for (int m = 0; m < n_values; ++m) {
               row[m] += w * adist_values[j * n_values + m];
             }
           }
-          // Upper half: cosine distribution of point j + 1
+          // Upper part: cosine distribution of point j + 1
           if (b > mid) {
             const double w = edist_integral(j, dmax(a, mid), b);
             for (int m = 0; m < n_values; ++m) {

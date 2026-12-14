@@ -138,7 +138,7 @@ kinematics with :math:`10^7` to :math:`2 \times 10^7` histories.
       - :math:`A` = 0.5, 2, 55.45; Legendre and histogram
       - :math:`10^{-10}`
     * - Correlated (laboratory and center of mass)
-      - Nearest-cosine-table rule (:ref:`verification_ref_lab`,
+      - Nearest-in-CDF cosine table (:ref:`verification_ref_lab`,
         :ref:`verification_ref_cm`)
       - Kinked tables, finely tabulated outgoing energies
       - :math:`10^{-10}` to :math:`10^{-13}`
@@ -165,12 +165,20 @@ kinematics with :math:`10^7` to :math:`2 \times 10^7` histories.
       - Exact integrals of the interpolated table
       - Several maximum outgoing energies
       - :math:`10^{-14}`
+    * - Tables of different widths between incoming energies
+        (``test_unitbase.py``)
+      - Exact mixture of the two tables mapped onto the interpolated domain
+        (how OpenMC samples them): closed-form group integrals, or each
+        mapped Kalbach-Mann table integrated on its own
+      - Continuous tabular (linear-linear, histogram), correlated (P1),
+        Kalbach-Mann (P0-P2); three interpolation factors
+      - :math:`10^{-12}`
     * - Thermal: coherent and incoherent elastic, discrete inelastic,
         interpolation between tables
       - Sums over Bragg edges and discrete points, quadrature of the
         incoherent elastic cosine PDF (:ref:`verification_ref_thermal`)
       - Skewed and equally probable discrete data; nearest and linear table
-        interpolation
+        interpolation; smeared cosines (also against sampled collisions)
       - :math:`10^{-12}` to :math:`10^{-13}`
 
 The tolerances follow from the methods. Quadrature references are accurate
@@ -487,8 +495,11 @@ The same function gives the reference of every center-of-mass law, with:
   [\cosh(a_s w) + r \sinh(a_s w)]`, with the slope :math:`a_s(E')` and
   precompound fraction :math:`r(E')` interpolated linearly in :math:`E'`.
 * **Correlated data:** :math:`p(w, E')` the cosine table of the tabulated
-  outgoing energy nearest :math:`E'` (how OpenMC samples these data), with
-  breakpoints at the midpoints between tabulated outgoing energies.
+  outgoing energy nearest :math:`E'` in the cumulative distribution (how
+  OpenMC samples these data), with breakpoints where each interval's
+  probability is split in half (found by root finding). A separate test
+  samples :math:`2 \times 10^6` outgoing energies with OpenMC's algorithm,
+  for histogram and linear-linear data.
 * **N-body phase space:** :math:`f(E') \propto \sqrt{E'}
   (E'_{max} - E')^{3n/2 - 4}` for :math:`n` bodies of total mass
   :math:`M` neutron masses, :math:`E'_{max} = \frac{M-1}{M}
@@ -560,7 +571,10 @@ goes to the group that holds :math:`E`.
   :math:`\sigma(E) = \frac{\sigma_b}{2} \frac{1 - e^{-4EW}}{2EW}`; the
   moments come from :eq:`ref-angular` by quadrature.
 * **Incoherent elastic (discrete):** equally probable cosines at each
-  tabulated energy, interpolated linearly between them in :math:`E`.
+  tabulated energy, interpolated linearly between them in :math:`E`, each
+  smeared uniformly by :eq:`sab-smear`; the moments of each uniform piece
+  come from the closed-form integrals of the Legendre polynomials (NumPy's
+  ``legint``), and its bin probabilities from overlaps.
 * **Discrete incoherent inelastic:** at each tabulated energy, each of the
   :math:`N` outgoing energies has weight :math:`1/N` (for skewed data the
   first and last two have relative weights 0.1 and 0.4), shared equally by
@@ -568,9 +582,16 @@ goes to the group that holds :math:`E`.
   and keep their cosines fixed, so interpolating between tabulated energies
   is exact and the reference is an exact sum at any :math:`E`.
 * **Continuous incoherent inelastic:** the tables of the tabulated
-  incoming energy nearest :math:`E` apply (how OpenMC samples these data,
-  NDPP's default); within them, each outgoing energy has its own discrete
-  cosines, applied as in correlated laboratory-frame data.
+  incoming energy :math:`E_l` nearest :math:`E` apply, with the outgoing
+  energy moved from :math:`E_l` to :math:`E` by :eq:`sab-shift` (how OpenMC
+  samples these data, NDPP's default); the reference maps the group
+  boundaries back through that shift. Within each outgoing energy interval
+  the cosines are interpolated with the fraction :math:`f` of the
+  interval's probability and smeared by :eq:`sab-smear`; the reference
+  integrates over :math:`f` with SciPy's adaptive ``quad_vec``. Separate
+  tests compare the group probabilities, and the P0-P3 moments, with
+  :math:`2 \times 10^6` collisions sampled with a Python copy of OpenMC's
+  algorithm (shift, cosine interpolation and smearing).
 
 The end-to-end reference adds the elastic and inelastic parts weighted by
 their cross sections and normalizes the sum to one.
@@ -712,6 +733,44 @@ with::
     python tests/test_golden.py
 
 and explain the differences in the pull request.
+
+.. _verification_openmc:
+
+-------------------
+OpenMC Collisions
+-------------------
+
+The tests above compare NDPP with references written from a description of
+the data. When that description is incomplete, the code and its reference
+can agree and both be wrong: the outgoing energy shift :eq:`sab-shift`, the
+cosine smearing :eq:`sab-smear`, the width-weighted mixing of
+interpolated tables, and the choice of cosine table within an outgoing
+energy interval of correlated data were all missed that way, and were found
+by comparing NDPP with OpenMC tallies. ``tests/test_openmc.py`` makes that comparison a
+test. For each case it runs OpenMC with real nuclear data on an infinite
+medium (a reflective box) of one nuclide, optionally with a thermal
+scattering table, and an isotropic fixed source, and tallies the analog
+``scatter`` rate of each source neutron's first collision by outgoing group
+and P0-P3 moment. NDPP's expectation for the same tally is the scattering
+matrix at the source energy divided by the total cross section (the
+probability of scattering at the first collision in an infinite medium).
+The test passes when :math:`\chi^2 < n + 5\sqrt{2n}` over the :math:`n`
+tallied values whose P0 relative uncertainty is below 20%.
+
+The cases are U-238 (inelastic continuum and level scattering), Fe-56 and
+O-16 (Kalbach-Mann and correlated data) and H-1 with H in H\ :sub:`2`\ O
+(continuous S(a,b)). Each source energy sits at 30% and 70% of an interval
+of the tabulated incoming energies of the distributions, where interpolation
+between tables matters, and each case also has a source uniform over an
+energy range. Each run tallies :math:`10^7` histories. The tests need the
+``openmc`` executable on the path and ``OPENMC_CROSS_SECTIONS``, so they run
+only with ``--run-openmc``::
+
+    pytest tests/test_openmc.py --run-openmc
+
+Against the NDPP version before these fixes, synthetic Kalbach-Mann data
+give :math:`\chi^2` of :math:`3.7 \times 10^3` to :math:`4.3 \times 10^4`
+for about 50 degrees of freedom; with the fixes they pass.
 
 -------------------------
 Driver and Input Checks
