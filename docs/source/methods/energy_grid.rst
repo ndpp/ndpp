@@ -7,11 +7,11 @@ Incoming Energy Grids
 NDPP stores each of its tables (elastic, inelastic, nu-inelastic and fission
 spectra) at a set of incoming energies, and a transport code interpolates
 linearly between them. The grids are built so that this interpolation
-reproduces the computed results to within the relative tolerance
-``grid_tolerance``, :math:`\epsilon` below, while keeping as few points as
+reproduces the computed results to within the tolerance
+``grid_tolerance``, relative to the total of each row,, :math:`\epsilon` below, while keeping as few points as
 the tolerance allows. Each grid starts from a coarse initial grid, which is
-refined adaptively; the results of several reactions are then combined and,
-for inelastic scattering, thinned.
+refined adaptively; the results of several reactions are then combined and
+the grid is thinned.
 
 The incoming energies run from the bottom of the group structure (or
 :math:`10^{-5}` eV if the bottom edge is zero) to its top.
@@ -75,16 +75,20 @@ and any Legendre order :math:`l`,
     :label: legendre-refinement
 
     \left| \tilde{M}_{l,g}(E_m) - M_{l,g}(E_m) \right| >
-    \epsilon \left| M_{0,g}(E_m) \right|,
+    \epsilon \, \| M(E_m) \|,
 
-that is, every moment is measured against the :math:`P_0` moment of its group,
-so that small higher moments do not force a needlessly fine grid. For the
-histogram representation, and for the fission spectra, each entry is
-measured against itself:
-:math:`|\tilde{M}_{k,g} - M_{k,g}| > \epsilon |M_{k,g}|`. An entry that is
-zero in both the interpolation and the midpoint result counts as no error.
-Otherwise the interval is accepted. Intervals narrower than :math:`10^{-5}` relative to their lower end are
-accepted without the test, which bounds the refinement near
+where the scale :math:`\|M(E_m)\|` is the total of the row: the sum over
+outgoing groups of :math:`|M_{0,g}(E_m)|` for Legendre moments, or of every
+:math:`|M_{k,g}(E_m)|` for the histogram representation and the fission
+spectra. Measuring each entry against the row total bounds the change that
+interpolation makes to any group-to-group transfer by :math:`\epsilon` times
+the total transfer rate out of the incoming energy, without keeping points
+for entries that are a negligible part of the row (far tails, or higher
+moments that cross zero), which a test relative to each entry would demand.
+An entry whose error is 0/0 counts as no error.
+
+Otherwise the interval is accepted. Intervals narrower than :math:`10^{-5}`
+relative to their lower end are accepted without the test, which bounds the refinement near
 discontinuities.
 
 The intervals are independent, so NDPP refines them in parallel, each on
@@ -97,12 +101,7 @@ Combination and Thinning
 The inelastic reactions are each refined on their own grids, in each
 incoming group. For each incoming group, NDPP then forms the union of the
 grids of its reactions and, at each point, sums the results of the reactions
-above threshold, each interpolated linearly on its own grid. Points of the
-union grid that the sum does not need are removed as the sum is formed: when
-a new point is added, the previous point is dropped if linear interpolation
-between the point before it and the new one reproduces it to within
-:math:`\epsilon`, relative to each entry, for both the inelastic and the
-nu-inelastic matrices. The grids of the incoming groups are then joined.
+above threshold, each interpolated linearly on its own grid. The grids of the incoming groups are then joined.
 
 The nu-inelastic matrix is the sum of :math:`\sigma_r \nu_r S_r` over the
 reactions; the inelastic matrix is formed in the same way from the results of
@@ -112,10 +111,24 @@ the summed cross section of the reactions.
 
 Fission spectra with several partial fission reactions are combined in the
 same way, weighted by the reactions' cross sections, on the union of their
-grids and the fission cross section grid, without thinning
-(:ref:`methods_chi`). Elastic and thermal scattering have a single reaction
+grids and the fission cross section grid (:ref:`methods_chi`). Elastic and thermal scattering have a single reaction
 and need no combination; their results are normalized at each incoming
 energy.
+
+Every table is then thinned. Refinement only adds points, and its initial
+grid and bisection leave many that linear interpolation does not need. From
+the lowest point, NDPP keeps the farthest point such that interpolation
+between the two reproduces every point in between to within
+:math:`\epsilon` times that point's row total (as in
+:eq:`legendre-refinement`), searching by doubling the distance and then
+bisecting, and repeats from the point kept. Each fission spectrum is measured
+against its own total, and the inelastic and nu-inelastic matrices are
+thinned together on their common grid, so that both meet the tolerance. The
+ends of the grid, both points of a discontinuity (a repeated energy), the
+points where a row starts or stops being zero (thresholds) and the ends of
+each incoming group's inelastic grid are always kept. Because every removed
+point is checked against the interpolation that replaces it, the stored
+tables reproduce all computed results to within the tolerance.
 
 Finally, the elastic, inelastic and fission tables get one more point,
 0.1 eV above the top of the grid, that repeats the results of the top

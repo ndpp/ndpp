@@ -135,6 +135,116 @@ inline void normalize_by_total(Tabulated& t, int ng, int na, bool legendre)
   }
 }
 
+// Whether every result of the tables strictly between points a and b is
+// within the tolerance of linear interpolation between them. An error is
+// measured against the result's row total (row_scale), or with per_column
+// against the total of its own column (each fission spectrum separately).
+inline bool line_fits(const std::vector<Tabulated*>& ts, std::size_t a,
+  std::size_t b, int ng, int na, bool legendre, bool per_column,
+  double tolerance)
+{
+  const std::size_t n = static_cast<std::size_t>(ng * na);
+  const std::vector<double>& energy = ts[0]->energy;
+  for (std::size_t k = a + 1; k < b; ++k) {
+    const double f = (energy[k] - energy[a]) / (energy[b] - energy[a]);
+    for (const Tabulated* t : ts) {
+      const double* lo = t->at(a, n);
+      const double* hi = t->at(b, n);
+      const double* v = t->at(k, n);
+      const double row = row_scale(v, ng, na, legendre);
+      for (int l = 0; l < na; ++l) {
+        double scale = row;
+        if (per_column) {
+          scale = 0.;
+          for (int g = 0; g < ng; ++g)
+            scale += std::fabs(v[g * na + l]);
+        }
+        for (int g = 0; g < ng; ++g) {
+          const int i = g * na + l;
+          const double e = ((1. - f) * lo[i] + f * hi[i] - v[i]) / scale;
+          // NaN (0 / 0) counts as no error, an infinity as a large one
+          if (!std::isnan(e) && !(std::fabs(e) <= tolerance))
+            return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// Remove the grid points of tables sharing one grid that linear
+// interpolation between the points kept reproduces within the tolerance (see
+// line_fits), as the tables are used: the refinement of linearize only adds
+// points, so its initial grid and the bisection leave points that are not
+// needed. The end points, both points of a discontinuity (repeated energy),
+// the points where a table's results start or stop being zero (thresholds)
+// and the points flagged in keep are always kept. From each kept point, the
+// farthest point that can be kept next is found by doubling the distance and
+// then bisecting.
+inline void thin_tables(const std::vector<Tabulated*>& ts, int ng, int na,
+  bool legendre, bool per_column, double tolerance, std::vector<bool> keep = {})
+{
+  const std::size_t n_pts = ts[0]->energy.size();
+  if (n_pts < 3)
+    return;
+  const std::size_t n = static_cast<std::size_t>(ng * na);
+  const std::vector<double>& energy = ts[0]->energy;
+  keep.resize(n_pts, false);
+  keep[0] = keep[n_pts - 1] = true;
+  for (std::size_t k = 0; k + 1 < n_pts; ++k) {
+    bool flag = energy[k] == energy[k + 1];
+    for (const Tabulated* t : ts) {
+      flag = flag || ((row_scale(t->at(k, n), ng, na, legendre) == 0.) !=
+                       (row_scale(t->at(k + 1, n), ng, na, legendre) == 0.));
+    }
+    if (flag)
+      keep[k] = keep[k + 1] = true;
+  }
+
+  auto fits = [&](std::size_t a, std::size_t b) {
+    return line_fits(ts, a, b, ng, na, legendre, per_column, tolerance);
+  };
+  std::vector<std::size_t> kept {0};
+  std::size_t a = 0;
+  while (a < n_pts - 1) {
+    // Points flagged to be kept cannot be skipped
+    std::size_t limit = a + 1;
+    while (!keep[limit])
+      ++limit;
+    std::size_t good = a + 1;
+    std::size_t bad = limit + 1;
+    for (std::size_t step = 2; good < limit; step *= 2) {
+      const std::size_t c = std::min(a + step, limit);
+      if (fits(a, c)) {
+        good = c;
+      } else {
+        bad = c;
+        break;
+      }
+    }
+    while (bad <= limit && bad - good > 1) {
+      const std::size_t c = good + (bad - good) / 2;
+      if (fits(a, c)) {
+        good = c;
+      } else {
+        bad = c;
+      }
+    }
+    kept.push_back(good);
+    a = good;
+  }
+
+  for (Tabulated* t : ts) {
+    Tabulated thinned;
+    for (std::size_t k : kept) {
+      thinned.energy.push_back(t->energy[k]);
+      thinned.data.insert(thinned.data.end(), t->at(k, n), t->at(k, n) + n);
+      thinned.range.push_back(t->range[k]);
+    }
+    *t = std::move(thinned);
+  }
+}
+
 // Append a copy of the last result at an energy 0.1 eV above the last
 // energy, which the sections add to help interpolation at the top energy
 inline void append_top_point(Tabulated& t, std::size_t n)
@@ -164,6 +274,7 @@ inline int process_normalized(const R& r, const Settings& s, const double* grid,
     return status;
   const int ng = s.n_groups(), na = r.n_angle(s);
   normalize_by_total(out, ng, na, r.legendre(s));
+  thin_tables({&out}, ng, na, r.legendre(s), false, tolerance);
   if (top_point)
     append_top_point(out, static_cast<std::size_t>(ng * na));
   return EVAL_OK;
@@ -172,27 +283,6 @@ inline int process_normalized(const R& r, const Settings& s, const double* grid,
 //==============================================================================
 // Inelastic section
 //==============================================================================
-
-// Whether linear interpolation between kept results misses the middle one
-// by the relative tolerance anywhere, as the thinning of _compute_inelastic
-// tests it (numpy.nan_to_num of the relative error: 0 / 0 is no error, a
-// non-zero difference from zero a large one)
-inline bool thinning_needs(const double* lower, const double* middle,
-  const double* latest, double f, std::size_t n, double tolerance)
-{
-  for (std::size_t i = 0; i < n; ++i) {
-    const double interp = (1. - f) * lower[i] + f * latest[i];
-    double error = (interp - middle[i]) / middle[i];
-    if (std::isnan(error))
-      error = 0.;
-    error = std::fabs(error);
-    if (std::isinf(error))
-      error = 1.7976931348623157e308;
-    if (!(error < tolerance))
-      return true;
-  }
-  return false;
-}
 
 // The inelastic reactions of a nuclide and the initial grids of each
 // (incoming group, reaction) pair to evaluate
@@ -278,7 +368,7 @@ inline int process_inelastic(const InelasticJobs& jobs, const Settings& s,
     }
   }
 
-  // Combine and thin each incoming group, in parallel
+  // Combine each incoming group, in parallel
   std::vector<Tabulated> group_nu(ng), group_plain(ng);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
@@ -298,8 +388,17 @@ inline int process_inelastic(const InelasticJobs& jobs, const Settings& s,
 
     // The union of the reactions' grids
     std::vector<double> grid;
-    for (int j : js)
-      grid.insert(grid.end(), rxn[j].energy.begin(), rxn[j].energy.end());
+    for (int j : js) {
+      const std::vector<double>& gr = rxn[j].energy;
+      grid.insert(grid.end(), gr.begin(), gr.end());
+      // A reaction gives zero at its threshold, the first point of its cross
+      // section, and its results just above it: add the next energy above
+      // the threshold, so that the jump is not spread over the interval to
+      // the next point of the grid
+      const double threshold = jobs.reactions[jobs.job_reaction[j]].xs.x[0];
+      if (!gr.empty() && gr.front() <= threshold && threshold < gr.back())
+        grid.push_back(std::nextafter(threshold, gr.back()));
+    }
     std::sort(grid.begin(), grid.end());
     grid.erase(std::unique(grid.begin(), grid.end()), grid.end());
 
@@ -338,26 +437,6 @@ inline int process_inelastic(const InelasticJobs& jobs, const Settings& s,
         }
       }
 
-      const std::size_t kept = kn.energy.size();
-      if (kept >= 2) {
-        // Drop the previous point if linear interpolation between its
-        // neighbors reproduces both matrices
-        const double E_lo = kn.energy[kept - 2], E_mid = kn.energy[kept - 1];
-        const double f = (E_mid - E_lo) / (Ein - E_lo);
-        const bool needed =
-          thinning_needs(kn.at(kept - 2, n), kn.at(kept - 1, n),
-            combined.data(), f, n, tolerance) ||
-          thinning_needs(kp.at(kept - 2, n), kp.at(kept - 1, n),
-            combined_plain.data(), f, n, tolerance);
-        if (!needed) {
-          for (Tabulated* t : {&kn, &kp}) {
-            t->energy.pop_back();
-            t->data.resize(t->data.size() - n);
-            t->range.pop_back();
-          }
-        }
-      }
-
       // Keep this point, except the last of a group below the top one
       if (e < grid.size() - 1 || g == ng - 1) {
         for (auto [t, m] :
@@ -376,7 +455,10 @@ inline int process_inelastic(const InelasticJobs& jobs, const Settings& s,
   // Gather the groups in order
   nu = Tabulated {};
   plain = Tabulated {};
+  std::vector<std::size_t> group_ends; // index of each group's last point
   for (int g = 0; g < ng; ++g) {
+    if (!group_nu[g].energy.empty())
+      group_ends.push_back(nu.energy.size() + group_nu[g].energy.size() - 1);
     for (auto [dst, src] :
       {std::pair<Tabulated*, Tabulated*>(&nu, &group_nu[g]),
         std::pair<Tabulated*, Tabulated*>(&plain, &group_plain[g])}) {
@@ -411,6 +493,16 @@ inline int process_inelastic(const InelasticJobs& jobs, const Settings& s,
         m[k] = m[k] / norm * xs;
     }
   }
+
+  // Thin both matrices on their common grid, keeping each incoming group's
+  // first and last points
+  std::vector<bool> keep(nu.energy.size(), false);
+  for (std::size_t e : group_ends) {
+    keep[e] = true;
+    if (e + 1 < keep.size())
+      keep[e + 1] = true;
+  }
+  thin_tables({&nu, &plain}, ng, na, legendre, false, tolerance, keep);
 
   append_top_point(nu, n);
   append_top_point(plain, n);
@@ -512,6 +604,7 @@ inline int process_chi(const ChiJobs& jobs, const Settings& s, double tolerance,
         m[k * nc + c] /= total;
     }
   }
+  thin_tables({&out}, ng, nc, false, true, tolerance);
   append_top_point(out, n);
   (void)num_threads;
   return EVAL_OK;
