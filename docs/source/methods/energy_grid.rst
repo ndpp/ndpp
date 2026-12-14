@@ -8,10 +8,10 @@ NDPP stores each of its tables (elastic, inelastic, nu-inelastic and fission
 spectra) at a set of incoming energies, and a transport code interpolates
 linearly between them. The grids are built so that this interpolation
 reproduces the computed results to within the tolerance
-``grid_tolerance``, relative to the total of each row,, :math:`\epsilon` below, while keeping as few points as
-the tolerance allows. Each grid starts from a coarse initial grid, which is
-refined adaptively; the results of several reactions are then combined and
-the grid is thinned.
+``grid_tolerance`` (:math:`\epsilon` below), relative to the total of each
+row, while keeping as few points as the tolerance allows. Each grid starts
+from a coarse initial grid, which is refined adaptively; the results of
+several reactions are then combined and the grid is thinned.
 
 The incoming energies run from the bottom of the group structure (or
 :math:`10^{-5}` eV if the bottom edge is zero) to its top.
@@ -88,8 +88,8 @@ moments that cross zero), which a test relative to each entry would demand.
 An entry whose error is 0/0 counts as no error.
 
 Otherwise the interval is accepted. Intervals narrower than :math:`10^{-5}`
-relative to their lower end are accepted without the test, which bounds the refinement near
-discontinuities.
+relative to their lower end are accepted without the test, which bounds the
+refinement near discontinuities.
 
 The intervals are independent, so NDPP refines them in parallel, each on
 one thread.
@@ -101,7 +101,12 @@ Combination and Thinning
 The inelastic reactions are each refined on their own grids, in each
 incoming group. For each incoming group, NDPP then forms the union of the
 grids of its reactions and, at each point, sums the results of the reactions
-above threshold, each interpolated linearly on its own grid. The grids of the incoming groups are then joined.
+above threshold, each interpolated linearly on its own grid. A reaction
+contributes nothing at its threshold, the first energy of its cross section,
+so the union grid also gets the next representable energy above each
+threshold; the jump from zero then stays at the threshold instead of being
+spread over the interval to the next point. The grids of the incoming groups
+are then joined.
 
 The nu-inelastic matrix is the sum of :math:`\sigma_r \nu_r S_r` over the
 reactions; the inelastic matrix is formed in the same way from the results of
@@ -111,9 +116,9 @@ the summed cross section of the reactions.
 
 Fission spectra with several partial fission reactions are combined in the
 same way, weighted by the reactions' cross sections, on the union of their
-grids and the fission cross section grid (:ref:`methods_chi`). Elastic and thermal scattering have a single reaction
-and need no combination; their results are normalized at each incoming
-energy.
+grids and the fission cross section grid (:ref:`methods_chi`). Elastic and
+thermal scattering have a single reaction and need no combination; their
+results are normalized at each incoming energy.
 
 Every table is then thinned. Refinement only adds points, and its initial
 grid and bisection leave many that linear interpolation does not need. From
