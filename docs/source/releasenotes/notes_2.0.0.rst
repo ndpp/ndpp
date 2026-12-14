@@ -29,8 +29,9 @@ New Features
   (:ref:`usersguide_output`), which records the input each library was made
   from. A stopped run resumes where it stopped.
 - All of the numerical work is done by a C++ core, parallelized with OpenMP.
-- Incoming energy grids are refined adaptively until linear interpolation
-  between points meets ``grid_tolerance``.
+- Incoming energy grids are refined adaptively, then thinned, so that linear
+  interpolation between points reproduces every entry to within
+  ``grid_tolerance`` times the total of its row.
 - Elastic scattering below the free gas cutoff accounts for the thermal motion
   of the target with an accurate free gas kernel, including anisotropic
   scattering in the center-of-mass frame.

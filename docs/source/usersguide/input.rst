@@ -191,8 +191,11 @@ These settings apply to every library in the run. Any of them can be changed
 for one library, as described in :ref:`usersguide_library_tables`.
 
 ``grid_tolerance``
-  The relative tolerance used when building and thinning the incoming energy
-  grid. Must be greater than 0 and at most 1.
+  The tolerance used when building and thinning the incoming energy grid:
+  linear interpolation between the stored incoming energies reproduces every
+  entry of a table to within this fraction of the total of its row (the
+  summed P0 moments, or bins, over all outgoing groups). Must be greater than
+  0 and at most 1.
 
   *Default*: ``1e-3``
 

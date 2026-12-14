@@ -123,7 +123,7 @@ def test_inelastic_excludes_multiplicity():
 
     common, i2, i1 = np.intersect1d(E2, E1, return_indices=True)
     above = common > 1.12e7   # (n,2n) open
-    assert above.sum() > 5
+    assert above.sum() >= 3
     scale = np.abs(plain1).max()
     assert np.abs(plain2[i2] - plain1[i1]).max() < 1e-6 * scale
     assert np.abs(nu1 - plain1).max() < 1e-6 * scale
@@ -217,3 +217,46 @@ def test_chi_hdf5_round_trip(tmp_path):
     assert np.array_equal(m.chi_energy['294K'], n.chi_energy['294K'])
     for a, b in zip(m.chi['294K'], n.chi['294K']):
         assert np.array_equal(a.toarray(), b.toarray())
+
+
+def _interpolate_rows(energy, data, at):
+    # Linear interpolation of the rows of data on energy at the energies at,
+    # taking the upper side at a repeated energy
+    i = np.clip(np.searchsorted(energy, at, side='right') - 1, 0,
+                len(energy) - 2)
+    f = (at - energy[i]) / (energy[i + 1] - energy[i])
+    f = f.reshape((-1,) + (1,) * (data.ndim - 1))
+    return (1. - f) * data[i] + f * data[i + 1]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('case', ['mixed', 'continuum'])
+def test_grid_meets_tolerance_relative_to_row(case):
+    # Every table stored at the default tolerance reproduces a much finer
+    # calculation to about the tolerance times the total of the row (summed
+    # P0 moments), the bound that the refinement and the thinning both use.
+    # They guarantee it at the points computed; between those, the
+    # refinement tests only midpoints, so allow half the tolerance more
+    library = CASES[case]()
+    tables = {}
+    for tolerance in (1e-3, 1e-6):
+        n = _ndpp(library)
+        n.tolerance = tolerance
+        # As Ndpp.process does, from a nonzero lowest group boundary
+        n.group_structure.group_edges[0] = 1e-5
+        n._compute_elastic(0.0253, '294K')
+        n._compute_inelastic(0.0253, '294K')
+        tables[tolerance] = {
+            'elastic': (np.asarray(n.elastic_energy['294K']),
+                        np.array([m.toarray() for m in n.elastic['294K']])),
+            'inelastic': (np.asarray(n.inelastic_energy),
+                          np.array([m.toarray() for m in n.nu_inelastic]))}
+    for name, (fine_E, fine) in tables[1e-6].items():
+        E, data = tables[1e-3][name]
+        assert len(E) < len(fine)
+        # Skip the lower side of discontinuities in the fine grid
+        upper = np.append(fine_E[1:] != fine_E[:-1], True)
+        approx = _interpolate_rows(E, data, fine_E[upper])
+        row = np.abs(fine[upper][:, :, 0]).sum(axis=1)
+        error = np.abs(approx - fine[upper]).max(axis=(1, 2))
+        assert np.all(error <= 1.5e-3 * row + 1e-12 * row.max())

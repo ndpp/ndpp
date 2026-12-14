@@ -907,7 +907,7 @@ class Ndpp(object):
         :attr:`nu_inelastic`, and :attr:`inelastic_energy`. Each pair of an
         incoming group and a reaction is tabulated on its own adaptive grid;
         the reactions of a group are then combined on the union of their
-        grids and thinned to the tolerance
+        grids, and the result is thinned to the tolerance
         (:func:`ndpp._core.process_inelastic`).
         The plain matrix weights each reaction by its cross section only, as
         OpenMC's 'scatter' score does; the multiplicity enters only the

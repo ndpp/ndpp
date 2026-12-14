@@ -496,19 +496,40 @@ NDPP_HD inline void apply_threshold(
   }
 }
 
+// Scale against which interpolation errors of a result are measured: the
+// total of its row, the sum of the P0 moments (Legendre) or of all bins
+// (histogram, fission spectrum) over the outgoing groups. Measuring every
+// element against its row's total, instead of against itself, bounds what a
+// grid point dropped can change in a scattering matrix by the tolerance
+// times the scattering rate, without keeping points only for elements that
+// are a negligible part of the row (far tails, high-order moments that cross
+// zero).
+NDPP_HD inline double row_scale(const double* r, int ng, int na, bool legendre)
+{
+  double scale = 0.;
+  for (int g = 0; g < ng; ++g) {
+    if (legendre) {
+      scale += std::fabs(r[g * na]);
+    } else {
+      for (int l = 0; l < na; ++l)
+        scale += std::fabs(r[g * na + l]);
+    }
+  }
+  return scale;
+}
+
 // Whether linear interpolation between low and high misses mid by more than
-// the relative tolerance anywhere (Legendre moments are measured relative to
-// their group's P0 moment)
+// the tolerance times mid's row total (see row_scale) anywhere
 NDPP_HD inline bool interpolation_fails(const double* low, const double* high,
   const double* mid, double E_low, double E_high, double E_mid, int ng, int na,
   bool legendre, double tolerance)
 {
+  const double scale = row_scale(mid, ng, na, legendre);
   for (int g = 0; g < ng; ++g) {
     for (int l = 0; l < na; ++l) {
       const int i = g * na + l;
       const double interp =
         low[i] + (high[i] - low[i]) / (E_high - E_low) * (E_mid - E_low);
-      const double scale = std::fabs(legendre ? mid[g * na] : mid[i]);
       const double e = (interp - mid[i]) / scale;
       // NaN (0 / 0) counts as no error, an infinity as a large one
       if (!std::isnan(e) && std::fabs(e) > tolerance)
