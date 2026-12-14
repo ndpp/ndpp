@@ -75,14 +75,14 @@ and any Legendre order :math:`l`,
     :label: legendre-refinement
 
     \left| \tilde{M}_{l,g}(E_m) - M_{l,g}(E_m) \right| >
-    \epsilon \, \| M(E_m) \|,
+    \frac{\epsilon}{2} \, \| M(E_m) \|,
 
 where the scale :math:`\|M(E_m)\|` is the total of the row: the sum over
 outgoing groups of :math:`|M_{0,g}(E_m)|` for Legendre moments, or of every
 :math:`|M_{k,g}(E_m)|` for the histogram representation and the fission
 spectra. Measuring each entry against the row total bounds the change that
-interpolation makes to any group-to-group transfer by :math:`\epsilon` times
-the total transfer rate out of the incoming energy, without keeping points
+interpolation makes to any group-to-group transfer by a fraction of the total
+transfer rate out of the incoming energy, without keeping points
 for entries that are a negligible part of the row (far tails, or higher
 moments that cross zero), which a test relative to each entry would demand.
 An entry whose error is 0/0 counts as no error.
@@ -124,7 +124,7 @@ Every table is then thinned. Refinement only adds points, and its initial
 grid and bisection leave many that linear interpolation does not need. From
 the lowest point, NDPP keeps the farthest point such that interpolation
 between the two reproduces every point in between to within
-:math:`\epsilon` times that point's row total (as in
+:math:`\epsilon / 2` times that point's row total (as in
 :eq:`legendre-refinement`), searching by doubling the distance and then
 bisecting, and repeats from the point kept. Each fission spectrum is measured
 against its own total, and the inelastic and nu-inelastic matrices are
@@ -133,7 +133,17 @@ ends of the grid, both points of a discontinuity (a repeated energy), the
 points where a row starts or stops being zero (thresholds) and the ends of
 each incoming group's inelastic grid are always kept. Because every removed
 point is checked against the interpolation that replaces it, the stored
-tables reproduce all computed results to within the tolerance.
+tables reproduce all computed results to within :math:`\epsilon / 2`.
+
+Refinement and thinning each take half of the tolerance because their errors
+add: the refined grid already differs from the exact results by up to its
+tolerance between its points, and thinning then departs from the refined
+grid by up to its own. With each at :math:`\epsilon / 2`, the stored tables
+stay within about :math:`\epsilon` of the exact results everywhere (slightly
+more is possible between points, since refinement tests only midpoints).
+Giving each the whole tolerance kept about 25-40% fewer points but let the
+error reach :math:`2.5 \epsilon` in the inelastic scattering of real
+nuclides with many levels.
 
 Finally, the elastic, inelastic and fission tables get one more point,
 0.1 eV above the top of the grid, that repeats the results of the top

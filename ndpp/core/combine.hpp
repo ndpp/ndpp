@@ -22,6 +22,13 @@
 
 namespace ndpp {
 
+// Shares of the grid tolerance given to the adaptive refinement and to the
+// final thinning. Their errors add (thinning departs from the refined
+// results, which already depart from the exact ones), so each gets half and
+// the stored tables stay within the tolerance of the exact results
+constexpr double REFINE_SHARE {0.5};
+constexpr double THIN_SHARE {0.5};
+
 //==============================================================================
 // Sparse results
 //==============================================================================
@@ -88,7 +95,7 @@ inline int linearize_grid(const R& r, const Settings& s, const double* grid,
 #pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
 #endif
   for (long e = 0; e < n_int; ++e) {
-    status[e] = linearize(r, s, grid[e], grid[e + 1], tolerance,
+    status[e] = linearize(r, s, grid[e], grid[e + 1], REFINE_SHARE * tolerance,
       min_rel_threshold, energies[e], results[e]);
   }
   (void)num_threads;
@@ -274,7 +281,7 @@ inline int process_normalized(const R& r, const Settings& s, const double* grid,
     return status;
   const int ng = s.n_groups(), na = r.n_angle(s);
   normalize_by_total(out, ng, na, r.legendre(s));
-  thin_tables({&out}, ng, na, r.legendre(s), false, tolerance);
+  thin_tables({&out}, ng, na, r.legendre(s), false, THIN_SHARE * tolerance);
   if (top_point)
     append_top_point(out, static_cast<std::size_t>(ng * na));
   return EVAL_OK;
@@ -329,8 +336,8 @@ inline int process_inelastic(const InelasticJobs& jobs, const Settings& s,
     for (long i = 0; i < n_int; ++i) {
       const ReactionTable& r = jobs.reactions[jobs.job_reaction[int_job[i]]];
       const std::size_t k = int_index[i];
-      int_status[i] = linearize(r, s, jobs.grid[k], jobs.grid[k + 1], tolerance,
-        min_rel_threshold, energies[i], results[i]);
+      int_status[i] = linearize(r, s, jobs.grid[k], jobs.grid[k + 1],
+        REFINE_SHARE * tolerance, min_rel_threshold, energies[i], results[i]);
     }
     for (long i = 0; i < n_int; ++i) {
       if (int_status[i] != EVAL_OK)
@@ -502,7 +509,8 @@ inline int process_inelastic(const InelasticJobs& jobs, const Settings& s,
     if (e + 1 < keep.size())
       keep[e + 1] = true;
   }
-  thin_tables({&nu, &plain}, ng, na, legendre, false, tolerance, keep);
+  thin_tables(
+    {&nu, &plain}, ng, na, legendre, false, THIN_SHARE * tolerance, keep);
 
   append_top_point(nu, n);
   append_top_point(plain, n);
@@ -604,7 +612,7 @@ inline int process_chi(const ChiJobs& jobs, const Settings& s, double tolerance,
         m[k * nc + c] /= total;
     }
   }
-  thin_tables({&out}, ng, nc, false, true, tolerance);
+  thin_tables({&out}, ng, nc, false, true, THIN_SHARE * tolerance);
   append_top_point(out, n);
   (void)num_threads;
   return EVAL_OK;

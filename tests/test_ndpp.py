@@ -233,10 +233,8 @@ def _interpolate_rows(energy, data, at):
 @pytest.mark.parametrize('case', ['mixed', 'continuum'])
 def test_grid_meets_tolerance_relative_to_row(case):
     # Every table stored at the default tolerance reproduces a much finer
-    # calculation to about the tolerance times the total of the row (summed
-    # P0 moments), the bound that the refinement and the thinning both use.
-    # They guarantee it at the points computed; between those, the
-    # refinement tests only midpoints, so allow half the tolerance more
+    # calculation to the tolerance times the total of the row (summed P0
+    # moments): the refinement and the thinning each use half of it
     library = CASES[case]()
     tables = {}
     for tolerance in (1e-3, 1e-6):
@@ -259,4 +257,4 @@ def test_grid_meets_tolerance_relative_to_row(case):
         approx = _interpolate_rows(E, data, fine_E[upper])
         row = np.abs(fine[upper][:, :, 0]).sum(axis=1)
         error = np.abs(approx - fine[upper]).max(axis=(1, 2))
-        assert np.all(error <= 1.5e-3 * row + 1e-12 * row.max())
+        assert np.all(error <= 1e-3 * row + 1e-12 * row.max())
