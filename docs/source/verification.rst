@@ -719,12 +719,12 @@ elastic and nu-inelastic tables at the default ``grid_tolerance`` of
 :math:`10^{-3}` and again at :math:`10^{-6}`, whose grid is dense enough to
 stand for the exact results, and interpolates the first linearly to every
 point of the second (from above at a discontinuity). Every entry must agree
-to :math:`1.5 \times 10^{-3}` of the total of its row (the sum of the
+to :math:`10^{-3}` of the total of its row (the sum of the
 :math:`P_0` moments over outgoing groups), and the default grid must have
-fewer points. Refinement and thinning (:ref:`methods_energy_grid`) guarantee
-the tolerance at every point that NDPP computed; between those points the
-refinement tests only midpoints, hence the margin. The largest error found
-is :math:`1.19 \times 10^{-3}`, in elastic scattering of the mixed nuclide.
+fewer points. Refinement and thinning (:ref:`methods_energy_grid`) each use
+half of the tolerance, so that their errors together stay within it. The
+largest error found is :math:`8.1 \times 10^{-4}`, in elastic scattering of
+the continuum nuclide.
 
 The thresholds of inelastic reactions are covered by the same test: the
 continuum nuclide's reactions have nonzero cross sections at their
