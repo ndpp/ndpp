@@ -87,6 +87,15 @@ for entries that are a negligible part of the row (far tails, or higher
 moments that cross zero), which a test relative to each entry would demand.
 An entry whose error is 0/0 counts as no error.
 
+A midpoint can agree with the line by chance, when the results bend in
+opposite directions on either side of it (a threshold or a narrow feature in
+one half of the interval). So when the midpoint passes, NDPP also tests the
+quarter points :math:`(E_a + E_m)/2` and :math:`(E_m + E_b)/2` against the
+same line; if either fails, the interval is split at all three points, and
+each piece is refined in turn. On ENDF/B-VII.1 Si-28, the midpoint test alone
+missed the structure just above the thresholds of the 7.6-7.7 MeV levels and
+left errors of 9% of the row in the nu-inelastic matrix.
+
 Otherwise the interval is accepted. Intervals narrower than :math:`10^{-5}`
 relative to their lower end are accepted without the test, which bounds the
 refinement near discontinuities.

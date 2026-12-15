@@ -543,7 +543,8 @@ NDPP_HD inline bool interpolation_fails(const double* low, const double* high,
 inline constexpr double DE_REL_THRESHOLD = 1e-5;
 
 // Tabulate a reaction (ReactionTable or ChiTable) on [E_lo, E_hi], bisecting
-// intervals until linear interpolation is within the tolerance. Appends the
+// intervals until linear interpolation is within the tolerance at their
+// midpoints and quarter points. Appends the
 // energies (increasing) to energy and their results to results. Host code: it
 // allocates as the grid grows.
 template<class R>
@@ -588,7 +589,7 @@ inline int linearize(const R& r, const Settings& s, double E_lo, double E_hi,
     R_stack.pop_back();
   };
 
-  std::vector<double> mid;
+  std::vector<double> mid, q1, q3;
   while (true) {
     const double E_high = E_stack[E_stack.size() - 2];
     const double E_low = E_stack.back();
@@ -602,12 +603,42 @@ inline int linearize(const R& r, const Settings& s, double E_lo, double E_hi,
     status = eval(E_mid, mid);
     if (status != EVAL_OK)
       return status;
-    const std::vector<double>& high = R_stack[R_stack.size() - 2];
-    const std::vector<double>& low = R_stack.back();
-    if (interpolation_fails(low.data(), high.data(), mid.data(), E_low, E_high,
-          E_mid, ng, na, legendre, tolerance)) {
+    bool fails = interpolation_fails(R_stack.back().data(),
+      R_stack[R_stack.size() - 2].data(), mid.data(), E_low, E_high, E_mid, ng,
+      na, legendre, tolerance);
+    if (fails) {
       E_stack.insert(E_stack.end() - 1, E_mid);
       R_stack.insert(R_stack.end() - 1, mid);
+      continue;
+    }
+    // The midpoint alone can agree with the line by chance (a kink or a
+    // narrow feature on either side of it), so the quarter points are
+    // checked too. If either fails, the three points are kept: the
+    // subintervals then test their own midpoints against them
+    const double E_q1 = 0.5 * (E_low + E_mid);
+    const double E_q3 = 0.5 * (E_mid + E_high);
+    status = eval(E_q1, q1);
+    if (status != EVAL_OK)
+      return status;
+    status = eval(E_q3, q3);
+    if (status != EVAL_OK)
+      return status;
+    {
+      const std::vector<double>& high = R_stack[R_stack.size() - 2];
+      const std::vector<double>& low = R_stack.back();
+      fails = interpolation_fails(low.data(), high.data(), q1.data(), E_low,
+                E_high, E_q1, ng, na, legendre, tolerance) ||
+              interpolation_fails(low.data(), high.data(), q3.data(), E_low,
+                E_high, E_q3, ng, na, legendre, tolerance);
+    }
+    if (fails) {
+      // Insert from the highest energy down, each above the lowest point
+      E_stack.insert(E_stack.end() - 1, E_q3);
+      R_stack.insert(R_stack.end() - 1, q3);
+      E_stack.insert(E_stack.end() - 1, E_mid);
+      R_stack.insert(R_stack.end() - 1, mid);
+      E_stack.insert(E_stack.end() - 1, E_q1);
+      R_stack.insert(R_stack.end() - 1, q1);
     } else {
       pop_to_output();
       if (E_stack.size() == 1)
